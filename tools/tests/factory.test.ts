@@ -3065,6 +3065,34 @@ describe("factory-tools: agentInvocation (SH-107)", () => {
   });
 });
 
+describe("factory-tools: agentInvocation sh-red-tests (SH-108)", () => {
+  it("[SH-108 AC-1] sh-red-tests: deepseek-flash и workspace-write (readOnly=false)", async () => {
+    const { agentInvocation } = await factoryTools();
+    const inv = agentInvocation("sh-red-tests", {});
+    expect(inv.args).toContain("deepseek-flash");
+    expect(inv.args).not.toContain("high");
+    expect(inv.args).not.toContain("max");
+    expect(argAfter(inv.args, "--permission-mode")).toBe("workspace-write");
+    expect(inv.prompt).toContain("sh-red-tests");
+  });
+});
+
+describe("factory: ready запускает sh-red-tests (SH-108)", () => {
+  it("[SH-108 AC-1] после подготовки ветки запускает sh-red-tests один раз, flash, с кластером критериев", () => {
+    const s = makeRepo([{ id: "SH-901", title: TITLE_FABRIKA }]);
+    const { code } = runFactory(s, s.work, ["ready", "SH-901"]);
+    expect(code).toBe(0);
+    const red = dshCalls(s).filter((c) => c.args.some((a) => a.includes("sh-red-tests")));
+    expect(red).toHaveLength(1);
+    const args = red[0]!.args;
+    expect(args).toContain("deepseek-flash");
+    expect(argAfter(args, "--permission-mode")).toBe("workspace-write");
+    const prompt = args[args.length - 1];
+    expect(prompt).toContain("SH-901");
+    expect(prompt).toMatch(/критери/i);
+  });
+});
+
 describe("factory-state: поля SH-107", () => {
   it("[SH-107 AC-40] newTask включает worker_session_id, round, remarks_count, worker_signal и tokens по агентам", () => {
     const s = happy();

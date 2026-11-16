@@ -257,3 +257,23 @@ describe("[SH-107 AC-31] замечания перенесены в docs/tech-de
     expect(offenders, `замечания остались в карточках:\n${offenders.join("\n")}`).toEqual([]);
   });
 });
+
+describe("[SH-108 AC-3] красные тесты пишет sh-red-tests, а не воркер", () => {
+  const worker = read(".claude/agents/sh-worker.md");
+  const s7 = section(read("docs/process.md"), "## 7.", "## 8.");
+
+  it("[SH-108 AC-3] §7 и sh-worker называют sh-red-tests", () => {
+    expect(s7).toContain("sh-red-tests");
+    expect(worker).toContain("sh-red-tests");
+  });
+
+  it("[SH-108 AC-3] §7.1 не возлагает на воркера «пишет тесты и код»", () => {
+    expect(s7).not.toContain("пишет тесты и код");
+    expect(s7).toMatch(/реализаци/);
+  });
+
+  it("[SH-108 AC-3] sh-worker пишет реализацию, а не тесты и код", () => {
+    expect(worker).not.toContain("тесты и код");
+    expect(worker).toMatch(/реализаци/);
+  });
+});
