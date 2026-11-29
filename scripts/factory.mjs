@@ -312,14 +312,81 @@ function writeModelPatch(model, effort) {
   return file;
 }
 
+function runCodexAgent(id, invocation, { worktree, env, role, resumeSession }) {
+  const fast = valueAfter(invocation.args, "--model") === "deepseek-flash";
+  const model = fast ? "gpt-6.2-sol" : "gpt-6.2-astra";
+  const effort = valueAfter(invocation.args, "--effort") ?? (role === "sh-red-tests" ? "medium" : "low");
+  const sandbox = valueAfter(invocation.args, "--permission-mode");
+  const args = ["-a", "never", "exec"];
+  if (resumeSession) args.push("resume");
+  args.push("--json", "--model", model, "-c", `model_reasoning_effort="${effort}"`);
+  if (fast) args.push("-c", 'service_tier="priority"');
+  args.push("-c", `sandbox_mode="${sandbox}"`);
+  if (sandbox === "workspace-write") {
+    args.push("-c", `sandbox_workspace_write.writable_roots=[${JSON.stringify(resolveGitDir(worktree))}]`);
+  }
+  if (role !== "sh-worker") args.push("--ephemeral");
+  if (resumeSession) args.push(resumeSession);
+  const instructions = readFileSync(join(worktree, ".claude", "agents", `${role}.md`), "utf8").replace(
+    /^---\r?\n[\s\S]*?\r?\n---\r?\n/,
+    "",
+  );
+  args.push(
+    "Следуй инструкциям роли ниже. Тебя запустила фабрика через Codex.\n\n" + instructions + "\n\n" + invocation.prompt,
+  );
+  logLine(id, `codex exec: ${role}, ${model}, ${effort}`);
+  const result = spawnSync("codex", args, {
+    cwd: worktree,
+    env,
+    encoding: "utf8",
+    maxBuffer: REPLY_MAX_BUFFER,
+    timeout: workerTimeoutMs(),
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  let message;
+  let usage;
+  let sessionId = resumeSession;
+  let failure;
+  for (const line of (result.stdout ?? "").split("\n")) {
+    if (!line.startsWith("{")) continue;
+    try {
+      const event = JSON.parse(line);
+      if (event.type === "thread.started") sessionId = event.thread_id;
+      if (event.type === "item.completed" && event.item?.type === "agent_message") message = event.item.text;
+      if (event.type === "turn.completed" && event.usage) {
+        usage = { ...event.usage, reasoning_tokens: event.usage.reasoning_output_tokens ?? 0 };
+      }
+      if (event.type === "turn.failed") failure = event.error?.message;
+    } catch {
+      // Пропускаем диагностические строки вне протокола событий Codex.
+    }
+  }
+  const error =
+    result.error ??
+    (result.status !== 0 || !usage || typeof message !== "string"
+      ? new Error(failure || firstLine(result.stderr) || `codex exec: код ${result.status}`)
+      : undefined);
+  return {
+    stdout: error ? (result.stdout ?? "") : JSON.stringify({ result: message, usage, session_id: sessionId }),
+    stderr: result.stderr ?? "",
+    code: result.status,
+    error,
+    sessionId,
+    backend: "codex",
+  };
+}
+
 // Запускает агента по логической спецификации agentInvocation и возвращает результат процесса.
-function runHeadless(id, invocation, { worktree, primaryFolder }) {
+function runHeadless(id, invocation, { worktree, primaryFolder, role, resumeSession, mechanism }) {
+  const env = { ...process.env, ...readLocalEnv(primaryFolder), ...readLocalEnv(worktree) };
+  if (mechanism === "codex exec" || env.FACTORY_CODEX_TASK === id) {
+    return runCodexAgent(id, invocation, { worktree, env, role, resumeSession });
+  }
   const model = valueAfter(invocation.args, "--model");
   const effort = valueAfter(invocation.args, "--effort");
   const patch = writeModelPatch(model, effort);
   const args = [...invocation.args, "--add-dir", resolveGitDir(worktree), "--patch", patch, invocation.prompt];
   logLine(id, `dsh ${args.map(quoteArg).join(" ")} (cwd ${worktree})`);
-  const env = { ...process.env, ...readLocalEnv(primaryFolder), ...readLocalEnv(worktree) };
   const result = spawnSync("dsh", args, {
     cwd: worktree,
     env,
@@ -332,7 +399,7 @@ function runHeadless(id, invocation, { worktree, primaryFolder }) {
 }
 
 // Разбор ответа dsh headless без привязки к роли: ok/причина + result + токены.
-function parseAgentReply({ stdout, code = 0, error }) {
+function parseAgentReply({ stdout, code = 0, error, backend }) {
   let json = null;
   try {
     const parsed = JSON.parse(String(stdout ?? ""));
@@ -345,7 +412,12 @@ function parseAgentReply({ stdout, code = 0, error }) {
     output: Number(json?.usage?.output_tokens ?? 0),
     reasoning: Number(json?.usage?.reasoning_tokens ?? 0),
   };
-  if (error) return { ok: false, reason: `dsh не запустился: ${reasonOf(error)}`, usage };
+  if (error)
+    return {
+      ok: false,
+      reason: backend === "codex" ? reasonOf(error) : `dsh не запустился: ${reasonOf(error)}`,
+      usage,
+    };
   if (json === null) return { ok: false, reason: "невалидный JSON", usage };
   if (typeof json.subtype === "string" && json.subtype.startsWith("error"))
     return { ok: false, reason: `ошибка dsh: ${json.subtype}`, usage };
@@ -498,7 +570,14 @@ function runWorker(id, primaryFolder, mode = { kind: "start" }) {
   try {
     const resume = mode.kind === "answer" || (mode.kind === "continue" && record.session_ready);
     const invocation = workerInvocation(record, mode, resume);
-    const result = runHeadless(id, invocation, { worktree: record.worktree, primaryFolder });
+    const result = runHeadless(id, invocation, {
+      worktree: record.worktree,
+      primaryFolder,
+      role: "sh-worker",
+      resumeSession: resume ? record.codex_session_id : undefined,
+      mechanism: record.mechanism,
+    });
+    if (result.sessionId) updateTask(id, { codex_session_id: result.sessionId });
     const stdout = result.stdout;
     saveReply(id, "worker", stdout);
     const stderr = firstLine(result.stderr);
@@ -508,7 +587,7 @@ function runWorker(id, primaryFolder, mode = { kind: "start" }) {
       code: result.code,
       error: result.error,
       taskId: id,
-      sessionId: record.session_id,
+      sessionId: result.sessionId ?? record.session_id,
     });
     const timedOut = result.error?.code === "ETIMEDOUT";
     const final = timedOut
@@ -681,6 +760,7 @@ function prepare(task, primaryFolder) {
       worktree,
       model: task.model,
       rights: task.rights,
+      mechanism: task.mechanism,
       reason: "ветка и worktree готовы",
     });
   } catch (error) {
@@ -762,7 +842,12 @@ function runRedTests(record, task, primaryFolder) {
     sessionId: randomUUID(),
     prompt: redTestsPrompt(task),
   });
-  const result = runHeadless(task.id, invocation, { worktree: record.worktree, primaryFolder });
+  const result = runHeadless(task.id, invocation, {
+    worktree: record.worktree,
+    primaryFolder,
+    role: "sh-red-tests",
+    mechanism: record.mechanism,
+  });
   saveReply(task.id, "red-tests", result.stdout);
   const stderr = firstLine(result.stderr);
   if (stderr) logLine(task.id, `dsh stderr: ${stderr.slice(0, 200)}`);
@@ -923,7 +1008,7 @@ function emitResult(action, stage, extraLines = []) {
 }
 
 async function nextCommand(id, primaryFolder) {
-  const record = readState().tasks[id];
+  let record = readState().tasks[id];
   if (!record) {
     process.stdout.write(`${id}: нет записи фабрики\n`);
     process.exitCode = 1;
@@ -934,6 +1019,11 @@ async function nextCommand(id, primaryFolder) {
     process.stdout.write(`${id}: нет worktree ${worktree}\n`);
     process.exitCode = 1;
     return;
+  }
+
+  if (process.env.FACTORY_CODEX_TASK === id && record.mechanism !== "codex exec") {
+    updateTask(id, { mechanism: "codex exec" });
+    record = { ...record, mechanism: "codex exec" };
   }
 
   const dod = runDoDChecks(record);
@@ -950,7 +1040,12 @@ async function nextCommand(id, primaryFolder) {
         sessionId: randomUUID(),
         prompt: `sh-verifier Проверь ${id}`,
       });
-      const result = runHeadless(id, verifier, { worktree, primaryFolder });
+      const result = runHeadless(id, verifier, {
+        worktree,
+        primaryFolder,
+        role: "sh-verifier",
+        mechanism: record.mechanism,
+      });
       const reply = parseAgentReply(result);
       addTokens(id, "verifier", reply.usage);
       saveReply(id, "verifier", result.stdout);
@@ -967,7 +1062,12 @@ async function nextCommand(id, primaryFolder) {
     sessionId: randomUUID(),
     prompt: `sh-reviewer Проверь ${id}`,
   });
-  const reviewResult = runHeadless(id, reviewer, { worktree, primaryFolder });
+  const reviewResult = runHeadless(id, reviewer, {
+    worktree,
+    primaryFolder,
+    role: "sh-reviewer",
+    mechanism: record.mechanism,
+  });
   saveReply(id, "reviewer", reviewResult.stdout);
   const reply = parseAgentReply(reviewResult);
   addTokens(id, "reviewer", reply.usage);
@@ -1078,7 +1178,12 @@ async function mergeCommand(id, primaryFolder) {
   }
 
   const retro = agentInvocation("sh-retro", { sessionId: randomUUID(), prompt: `sh-retro ${id}` });
-  const retroResult = runHeadless(id, retro, { worktree, primaryFolder });
+  const retroResult = runHeadless(id, retro, {
+    worktree,
+    primaryFolder,
+    role: "sh-retro",
+    mechanism: record.mechanism,
+  });
   saveReply(id, "retro", retroResult.stdout);
   const retroReply = parseAgentReply(retroResult);
   addTokens(id, "retro", retroReply.usage);
@@ -1099,9 +1204,10 @@ async function mergeCommand(id, primaryFolder) {
   tryGit(["merge", "--ff-only", "origin/main"]);
 
   const totals = tokenTotals(readState().tasks[id]?.tokens);
-  const cost = tokenCost(readState().tasks[id]?.tokens);
+  const cost =
+    record.mechanism === "codex exec" ? "" : `, стоимость ~¥${tokenCost(readState().tasks[id]?.tokens).toFixed(2)}`;
   process.stdout.write(
-    `Токены: ${totals.total} (input ${totals.input}, output ${totals.output}, reasoning ${totals.reasoning}), стоимость ~¥${cost.toFixed(2)}\n`,
+    `Токены: ${totals.total} (input ${totals.input}, output ${totals.output}, reasoning ${totals.reasoning})${cost}\n`,
   );
 }
 

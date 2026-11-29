@@ -128,7 +128,7 @@ export const DEFAULT_MODEL = "pro";
 
 // SH-108: известные значения поля «Механизм» (docs/process.md §4) — каким инструментом фабрика
 // запускает субагентов задачи. По умолчанию dsh headless.
-export const KNOWN_MECHANISMS = ["dsh headless"];
+export const KNOWN_MECHANISMS = ["dsh headless", "codex exec"];
 export const DEFAULT_MECHANISM = "dsh headless";
 
 export function parseTask(text) {
