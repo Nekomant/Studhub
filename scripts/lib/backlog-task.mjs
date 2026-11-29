@@ -126,6 +126,11 @@ const stringArray = (value) => {
 export const KNOWN_MODELS = ["pro", "flash"];
 export const DEFAULT_MODEL = "pro";
 
+// SH-108: известные значения поля «Механизм» (docs/process.md §4) — каким инструментом фабрика
+// запускает субагентов задачи. По умолчанию dsh headless.
+export const KNOWN_MECHANISMS = ["dsh headless"];
+export const DEFAULT_MECHANISM = "dsh headless";
+
 export function parseTask(text) {
   const front = /^---\n([\s\S]*?)\n---/.exec(text);
   const meta = (front ? YAML.parse(front[1]) : null) ?? {};
@@ -144,6 +149,11 @@ export function parseTask(text) {
       meta.model === undefined || meta.model === null || meta.model === ""
         ? DEFAULT_MODEL
         : String(meta.model).toLowerCase(),
+    // SH-108: поле «Механизм» — инструмент запуска субагентов задачи. По умолчанию dsh headless.
+    mechanism:
+      meta.mechanism === undefined || meta.mechanism === null || meta.mechanism === ""
+        ? DEFAULT_MECHANISM
+        : String(meta.mechanism).toLowerCase(),
     description,
     criteria: parseCriteria(text),
     plan: parseTestPlan(description),

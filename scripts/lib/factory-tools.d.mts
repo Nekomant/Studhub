@@ -12,7 +12,7 @@ export const KNOWN_RIGHTS: string[];
 export function rightsAllowed(rights?: string[]): string[];
 export type AgentInvocation = { command: "dsh"; args: string[]; prompt: string };
 export function agentInvocation(
-  role: "sh-reviewer" | "sh-verifier" | "sh-retro" | "sh-worker",
+  role: "sh-reviewer" | "sh-verifier" | "sh-retro" | "sh-red-tests" | "sh-worker",
   opts?: {
     sessionId?: string;
     worktree?: string;

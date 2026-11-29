@@ -190,6 +190,8 @@ const ROLE_CONFIG = {
   "sh-reviewer": { model: "deepseek-v4-pro", effort: "max", readOnly: true },
   "sh-verifier": { model: "deepseek-flash", readOnly: true },
   "sh-retro": { model: "deepseek-flash", readOnly: true },
+  // SH-108: красные тесты пишет sh-red-tests на flash; ему нужна запись (workspace-write).
+  "sh-red-tests": { model: "deepseek-flash", readOnly: false },
   "sh-worker": { readOnly: false },
 };
 

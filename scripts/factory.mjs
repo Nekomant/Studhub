@@ -705,6 +705,71 @@ function printBrief(task, record) {
   );
 }
 
+// Имена файлов тестов из колонки «Тест» таблицы «План тестов» описания задачи (SH-108 AC-9).
+// Файлы берутся по обратным кавычкам, например `tools/tests/factory.test.ts`.
+function planTestFiles(description) {
+  const lines = description.split("\n");
+  const heading = lines.findIndex((line) => /^#+\s*План тестов\s*$/.test(line.trim()));
+  if (heading === -1) return [];
+  let i = heading + 1;
+  while (i < lines.length && lines[i].trim() === "") i += 1;
+  const rows = [];
+  while (i < lines.length && lines[i].trim().startsWith("|")) {
+    rows.push(
+      lines[i]
+        .trim()
+        .replace(/^\|/, "")
+        .replace(/\|$/, "")
+        .split("|")
+        .map((cell) => cell.trim()),
+    );
+    i += 1;
+  }
+  if (rows.length < 2) return [];
+  const testColumn = rows[0].map((cell) => cell.toLowerCase()).indexOf("тест");
+  if (testColumn === -1) return [];
+  const files = new Set();
+  for (const row of rows.slice(1)) {
+    if (row.every((cell) => /^:?-+:?$/.test(cell))) continue;
+    for (const match of (row[testColumn] ?? "").matchAll(/`([^`]+)`/g)) {
+      const file = match[1].trim();
+      if (/(\.(test|spec)\.[cm]?[jt]sx?|\.mjs)$/.test(file)) files.add(file);
+    }
+  }
+  return [...files];
+}
+
+// Готовый кластер для sh-red-tests: критерии с уровнями и файлы тестов (docs/process.md §7.1).
+function redTestsPrompt(task) {
+  const criteria = task.criteria
+    .map((criterion) => {
+      const levels = (task.plan?.get(criterion.index) ?? []).join(", ") || "—";
+      return `- AC-${criterion.index} (${levels}): ${criterion.text}`;
+    })
+    .join("\n");
+  const files = planTestFiles(task.description);
+  const filesLine = files.length > 0 ? `\nФайлы тестов: ${files.join(", ")}` : "";
+  return (
+    `sh-red-tests ${task.id}. Напиши и закоммить красные тесты.\n\nКритерии:\n${criteria}${filesLine}\n\n` +
+    `Читай задачу: node scripts/task.mjs ${task.id}.`
+  );
+}
+
+// Запуск sh-red-tests после подготовки ветки: один субагент на flash, пишет и коммитит красные тесты.
+// Токены этой роли не входят в сводку стоимости: это механическая фаза на flash (docs/process.md §7.1).
+function runRedTests(record, task, primaryFolder) {
+  const invocation = agentInvocation("sh-red-tests", {
+    sessionId: randomUUID(),
+    prompt: redTestsPrompt(task),
+  });
+  const result = runHeadless(task.id, invocation, { worktree: record.worktree, primaryFolder });
+  saveReply(task.id, "red-tests", result.stdout);
+  const stderr = firstLine(result.stderr);
+  if (stderr) logLine(task.id, `dsh stderr: ${stderr.slice(0, 200)}`);
+  const reply = parseAgentReply(result);
+  return reply;
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // factory ready: выбор и проверка задачи, актуальность по «Затрагивает», подготовка и бриф.
 
@@ -736,6 +801,14 @@ async function readyCommand(task, primaryFolder) {
   const record = prepare(task, primaryFolder);
   if (record) {
     writeWorktreeSettings(record.worktree, task);
+    const redTests = runRedTests(record, task, primaryFolder);
+    if (!redTests.ok) {
+      const reason = `sh-red-tests: ${redTests.reason}`;
+      setStage(task.id, "ошибка", reason);
+      process.stderr.write(`${reason}\n`);
+      process.exitCode = 1;
+      return;
+    }
     printBrief(task, record);
   }
 }
