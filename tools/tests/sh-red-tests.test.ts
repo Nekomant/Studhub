@@ -30,7 +30,7 @@ describe("[SH-108 AC-2] агент sh-red-tests", () => {
     expect(file).not.toBeNull();
     if (!file) return;
     expect(file.meta.name).toBe("sh-red-tests");
-    expect(String(file.meta.model ?? "").toLowerCase()).toContain("sol");
+    expect(file.meta.model).toBe("gpt-6.2-sol");
     const tools = toolList(file.meta.tools);
     expect(tools).toContain("Edit");
     expect(tools).toContain("Write");
@@ -50,6 +50,7 @@ describe("[SH-108 AC-2] агент sh-red-tests", () => {
     const file = agentFile();
     expect(file).not.toBeNull();
     if (!file) return;
-    expect(file.body).toMatch(/реализаци/i);
+    expect(file.body).toMatch(/Не пиши реализацию/);
+    expect(file.body).toMatch(/только файлы тестов/);
   });
 });

@@ -275,5 +275,12 @@ describe("[SH-108 AC-3] красные тесты пишет sh-red-tests, а н
   it("[SH-108 AC-3] sh-worker пишет реализацию, а не тесты и код", () => {
     expect(worker).not.toContain("тесты и код");
     expect(worker).toMatch(/реализаци/);
+    expect(worker).toMatch(/Не пиши красные тесты/);
+    const red = s7.indexOf("Агент пишет красные тесты");
+    const commit = s7.indexOf("Фабрика проверяет список файлов и создаёт коммит", red);
+    const implementation = s7.indexOf("После этого воркер", commit);
+    expect(red).toBeGreaterThanOrEqual(0);
+    expect(commit).toBeGreaterThan(red);
+    expect(implementation).toBeGreaterThan(commit);
   });
 });

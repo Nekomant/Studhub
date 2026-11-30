@@ -323,6 +323,11 @@ describe("[SH-108 AC-7] порог 15 критериев", () => {
 });
 
 describe("[SH-108 AC-8] поле «Механизм»", () => {
+  it("[SH-108 AC-8] шаблон задачи §4 содержит поле Механизм", () => {
+    const process = read("docs/process.md");
+    const template = process.slice(process.indexOf("## 4."), process.indexOf("## 5."));
+    expect(template).toMatch(/\*\*Механизм\*\*.*codex exec/);
+  });
   it("[SH-108 AC-8] известное значение codex exec: OK", () => {
     const result = run(setup({ id: "SH-951", mechanism: "codex exec" }), "SH-951");
     expect(result.status).toBe(0);

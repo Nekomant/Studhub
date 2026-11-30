@@ -158,7 +158,8 @@ if (red && env.FAKE_CODEX_RED_GATE) {
   while (!fs.existsSync(env.FAKE_CODEX_RED_GATE) && Date.now() < deadline)
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
 }
-fs.appendFileSync(env.FAKE_LOG + ".codex", JSON.stringify({ args, cwd: process.cwd(), env, role }) + "\\n");
+const headAtLaunch = role === "sh-worker" ? require("node:child_process").execFileSync("git", ["log", "-1", "--format=%s"], { encoding: "utf8" }).trim() : "";
+fs.appendFileSync(env.FAKE_LOG + ".codex", JSON.stringify({ args, cwd: process.cwd(), env, role, headAtLaunch }) + "\\n");
 if (!red && env.FAKE_CODEX_SLEEP) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(env.FAKE_CODEX_SLEEP));
 const id = /SH-\\d+/.exec(prompt.split("\\n").at(-1))?.[0] ?? /SH-\\d+/.exec(prompt)?.[0] ?? "SH-0";
 if (red && !env.FAKE_CODEX_SKIP_RED_COMMIT) {
@@ -378,7 +379,7 @@ const claudeCalls = (scenario: Scenario): ClaudeCall[] =>
     .filter(Boolean)
     .map((line) => JSON.parse(line));
 
-type CodexCall = { args: string[]; cwd: string; env: Record<string, string> };
+type CodexCall = { args: string[]; cwd: string; env: Record<string, string>; headAtLaunch?: string; role?: string };
 
 // Вызовы заглушки codex с начала последнего runFactory (SH-107).
 const codexCalls = (scenario: Scenario): CodexCall[] =>
@@ -3147,6 +3148,15 @@ describe("factory: ready запускает sh-red-tests (SH-108)", () => {
       "sh-red-tests",
       "sh-worker",
     ]);
+  });
+
+  it("[SH-108 AC-1] pro запускает Astra после коммита красных тестов", () => {
+    const s = makeRepo([{ id: "SH-901", title: TITLE_FABRIKA, model: "pro" }]);
+    const { code } = runFactory(s, s.work, ["ready", "SH-901", "--foreground"]);
+    expect(code).toBe(0);
+    const worker = codexCalls(s).find((call) => call.role === "sh-worker");
+    expect(worker?.args).toContain("gpt-6.2-astra");
+    expect(worker?.headAtLaunch).toBe("test(tools): SH-901 тесты по критериям приёмки");
   });
 
   it("[SH-108 AC-1] фабрика коммитит результат обеих ролей без доступа агентов к Git", () => {
