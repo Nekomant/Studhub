@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import YAML from "yaml";
 
 // Тесты SH-108 AC-2: агент sh-red-tests (gpt-6.2-sol, пишет только красные тесты
-// с метками [SH-NNN AC-n] и коммитит их).
+// с метками [SH-NNN AC-n] для коммита фабрикой).
 
 const repoRoot = resolve(import.meta.dirname, "../..");
 const read = (path: string) => readFileSync(join(repoRoot, path), "utf8");
@@ -37,7 +37,7 @@ describe("[SH-108 AC-2] агент sh-red-tests", () => {
     expect(tools).toContain("Bash");
   });
 
-  it("[SH-108 AC-2] тело: пишет только красные тесты с метками [SH-NNN AC-n] и коммитит их", () => {
+  it("[SH-108 AC-2] тело: пишет только красные тесты с метками [SH-NNN AC-n] для коммита фабрикой", () => {
     const file = agentFile();
     expect(file).not.toBeNull();
     if (!file) return;
