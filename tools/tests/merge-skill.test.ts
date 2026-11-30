@@ -46,7 +46,7 @@ describe("[SH-108 AC-6] скилл /merge", () => {
     expect(steps.indexOf("gh pr checks")).toBeGreaterThanOrEqual(0);
     expect(steps.indexOf("pnpm factory merge")).toBeGreaterThan(steps.indexOf("gh pr checks"));
     expect(steps.indexOf("gh pr view")).toBeGreaterThan(steps.indexOf("pnpm factory merge"));
-    expect(text).toMatch(/одной строкой|одна строка/);
+    expect(steps.indexOf("Ответь одной строкой")).toBeGreaterThan(steps.indexOf("gh pr view"));
     expect(text).toContain("factory merge");
   });
 });

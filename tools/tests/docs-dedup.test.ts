@@ -261,6 +261,7 @@ describe("[SH-107 AC-31] замечания перенесены в docs/tech-de
 describe("[SH-108 AC-3] красные тесты пишет sh-red-tests, а не воркер", () => {
   const worker = read(".claude/agents/sh-worker.md");
   const s7 = section(read("docs/process.md"), "## 7.", "## 8.");
+  const s71 = section(read("docs/process.md"), "### 7.1", "## 8.");
 
   it("[SH-108 AC-3] §7 и sh-worker называют sh-red-tests", () => {
     expect(s7).toContain("sh-red-tests");
@@ -276,9 +277,9 @@ describe("[SH-108 AC-3] красные тесты пишет sh-red-tests, а н
     expect(worker).not.toContain("тесты и код");
     expect(worker).toMatch(/реализаци/);
     expect(worker).toMatch(/Не пиши красные тесты/);
-    const red = s7.indexOf("Агент пишет красные тесты");
-    const commit = s7.indexOf("Фабрика проверяет список файлов и создаёт коммит", red);
-    const implementation = s7.indexOf("После этого воркер", commit);
+    const red = s71.indexOf("`sh-red-tests` пишет красные тесты");
+    const commit = s71.indexOf("Фабрика создаёт отдельный коммит тестов", red);
+    const implementation = s71.indexOf("запускает воркера для реализации", commit);
     expect(red).toBeGreaterThanOrEqual(0);
     expect(commit).toBeGreaterThan(red);
     expect(implementation).toBeGreaterThan(commit);

@@ -3155,6 +3155,7 @@ describe("factory: ready запускает sh-red-tests (SH-108)", () => {
     const { code } = runFactory(s, s.work, ["ready", "SH-901", "--foreground"]);
     expect(code).toBe(0);
     const worker = codexCalls(s).find((call) => call.role === "sh-worker");
+    expect(worker?.args).toContain("exec");
     expect(worker?.args).toContain("gpt-6.2-astra");
     expect(worker?.headAtLaunch).toBe("test(tools): SH-901 тесты по критериям приёмки");
   });
