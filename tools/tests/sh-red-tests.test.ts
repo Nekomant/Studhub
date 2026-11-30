@@ -3,7 +3,7 @@ import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import YAML from "yaml";
 
-// Тесты SH-108 AC-2: агент sh-red-tests (deepseek-flash, пишет только красные тесты
+// Тесты SH-108 AC-2: агент sh-red-tests (gpt-6.2-sol, пишет только красные тесты
 // с метками [SH-NNN AC-n] и коммитит их).
 
 const repoRoot = resolve(import.meta.dirname, "../..");
@@ -25,12 +25,12 @@ describe("[SH-108 AC-2] агент sh-red-tests", () => {
     expect(existsSync(join(repoRoot, AGENT))).toBe(true);
   });
 
-  it("[SH-108 AC-2] frontmatter: name sh-red-tests, модель deepseek-flash, инструменты записи", () => {
+  it("[SH-108 AC-2] frontmatter: name sh-red-tests, модель gpt-6.2-sol, инструменты записи", () => {
     const file = agentFile();
     expect(file).not.toBeNull();
     if (!file) return;
     expect(file.meta.name).toBe("sh-red-tests");
-    expect(String(file.meta.model ?? "").toLowerCase()).toContain("flash");
+    expect(String(file.meta.model ?? "").toLowerCase()).toContain("sol");
     const tools = toolList(file.meta.tools);
     expect(tools).toContain("Edit");
     expect(tools).toContain("Write");

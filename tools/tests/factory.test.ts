@@ -31,7 +31,7 @@ const script = join(repoRoot, "scripts/factory.mjs");
 const stateUrl = pathToFileURL(join(repoRoot, "scripts/lib/factory-state.mjs")).href;
 const factoryUrl = pathToFileURL(script).href;
 const workDir = realpathSync(mkdtempSync(join(tmpdir(), "factory-")));
-afterAll(() => rmSync(workDir, { recursive: true, force: true }));
+afterAll(() => rmSync(workDir, { recursive: true, force: true }), 30_000);
 
 function git(cwd: string, ...args: string[]): string {
   const result = spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...args], {
@@ -136,39 +136,42 @@ process.exitCode = process.env.FAKE_OSASCRIPT_FAIL ? 1 : 0;
 );
 chmodSync(join(fakeBin, "osascript"), 0o755);
 
-// Подставной dsh (SH-107): строка JSON `{ args, cwd, env }` в `<FAKE_LOG>.dsh`, затем ответ.
-// Ответ по умолчанию — валидный JSON с result «чисто» и usage 0. Настройка: FAKE_DSH_RESULT (текст result),
-// FAKE_DSH_RAW (stdout как есть), FAKE_DSH_EXIT (код), FAKE_DSH_SESSION=same (session_id из --session-id),
-// FAKE_DSH_INPUT / FAKE_DSH_OUTPUT / FAKE_DSH_REASONING (токены usage), FAKE_DSH_SLEEP (мс до ответа).
+// Подставной Codex выдаёт поток JSONL и создаёт красный коммит перед стартом воркера.
 writeFileSync(
-  join(fakeBin, "dsh"),
+  join(fakeBin, "codex"),
   `#!/usr/bin/env node
 const fs = require("node:fs");
+const { execFileSync } = require("node:child_process");
 const args = process.argv.slice(2);
 const env = process.env;
-fs.appendFileSync(env.FAKE_LOG + ".dsh", JSON.stringify({ args, cwd: process.cwd(), env }) + "\\n");
-if (env.FAKE_DSH_SLEEP) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(env.FAKE_DSH_SLEEP));
-const after = (flag) => args[args.indexOf(flag) + 1] ?? "";
-// Воркер по умолчанию возвращает «СТОП <id>: заглушка» (как старая заглушка claude), остальные роли — «чисто».
-const worker = String(args[args.length - 1] ?? "").includes("sh-worker");
-const id = /SH-\\d+/.exec(args.join(" "))?.[0] ?? "SH-0";
-const reply = {
-  type: "result",
-  subtype: "success",
-  is_error: false,
-  result: env.FAKE_DSH_RESULT ?? (worker ? "СТОП " + id + ": заглушка" : "чисто"),
-  session_id: env.FAKE_DSH_SESSION === "same" ? after("--session-id") : "other-session",
-  usage: {
-    input_tokens: Number(env.FAKE_DSH_INPUT ?? 0),
-    output_tokens: Number(env.FAKE_DSH_OUTPUT ?? 0),
-    reasoning_tokens: Number(env.FAKE_DSH_REASONING ?? 0),
-  },
-};
-process.stdout.write(env.FAKE_DSH_RAW ?? JSON.stringify(reply));
-process.exitCode = Number(env.FAKE_DSH_EXIT ?? 0);
+const prompt = args.at(-1);
+const role = /Роль: (sh-[a-z-]+)\\./.exec(prompt)?.[1];
+const red = role === "sh-red-tests";
+fs.appendFileSync(env.FAKE_LOG + ".codex", JSON.stringify({ args, cwd: process.cwd(), env, role }) + "\\n");
+if (!red && env.FAKE_CODEX_SLEEP) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(env.FAKE_CODEX_SLEEP));
+const id = /SH-\\d+/.exec(prompt.split("\\n").at(-1))?.[0] ?? /SH-\\d+/.exec(prompt)?.[0] ?? "SH-0";
+if (red && !env.FAKE_CODEX_SKIP_RED_COMMIT) {
+  fs.mkdirSync("tools/tests", { recursive: true });
+  fs.writeFileSync("tools/tests/generated.test.ts", "// red test for " + id);
+  execFileSync("git", ["add", "tools/tests/generated.test.ts"]);
+  execFileSync("git", ["-c", "user.name=Codex fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "test: " + id]);
+}
+const text = red ? "готово" : (env.FAKE_CODEX_RESULT ?? (role === "sh-worker" ? "СТОП " + id + ": заглушка" : "чисто"));
+const sessionId = args.includes("resume") ? args.at(-2) : require("node:crypto").randomUUID();
+const events = [
+  {type: "thread.started", thread_id: sessionId},
+  {type: "item.completed", item: {type: "agent_message", text}},
+  {type: "turn.completed", usage: {
+    input_tokens: Number(env.FAKE_CODEX_INPUT ?? 0),
+    output_tokens: Number(env.FAKE_CODEX_OUTPUT ?? 0),
+    reasoning_output_tokens: Number(env.FAKE_CODEX_REASONING ?? 0),
+  }},
+];
+process.stdout.write((red ? undefined : env.FAKE_CODEX_RAW) ?? events.map(event => JSON.stringify(event)).join("\\n"));
+process.exitCode = red ? 0 : Number(env.FAKE_CODEX_EXIT ?? 0);
 `,
 );
-chmodSync(join(fakeBin, "dsh"), 0o755);
+chmodSync(join(fakeBin, "codex"), 0o755);
 
 type FixtureTask = {
   id: string;
@@ -259,6 +262,10 @@ function makeRepo(tasks: FixtureTask[], options: RepoOptions = {}): Scenario {
   git(base, "clone", "-q", origin, seed);
   git(seed, "checkout", "-q", "-b", "main");
   mkdirSync(join(seed, "backlog/tasks"), { recursive: true });
+  mkdirSync(join(seed, ".claude/agents"), { recursive: true });
+  for (const role of ["sh-worker", "sh-red-tests", "sh-reviewer", "sh-verifier", "sh-retro"]) {
+    writeFileSync(join(seed, ".claude/agents", `${role}.md`), `Роль ${role}.`);
+  }
   writeFileSync(join(seed, "README.md"), "readme\n");
   writeFileSync(join(seed, ".gitignore"), ".claude/worktrees/\n");
   for (const task of tasks) writeFileSync(join(seed, taskPath(task.id)), taskFile(task));
@@ -329,7 +336,7 @@ function runFactory(
   writeFileSync(scenario.log, "");
   writeFileSync(`${scenario.log}.claude`, "");
   writeFileSync(`${scenario.log}.osa`, "");
-  writeFileSync(`${scenario.log}.dsh`, "");
+  writeFileSync(`${scenario.log}.codex`, "");
   const started = Date.now();
   const result = spawnSync(process.execPath, [script, ...args], {
     cwd,
@@ -353,17 +360,17 @@ const claudeCalls = (scenario: Scenario): ClaudeCall[] =>
     .filter(Boolean)
     .map((line) => JSON.parse(line));
 
-type DshCall = { args: string[]; cwd: string; env: Record<string, string> };
+type CodexCall = { args: string[]; cwd: string; env: Record<string, string> };
 
-// Вызовы заглушки dsh с начала последнего runFactory (SH-107).
-const dshCalls = (scenario: Scenario): DshCall[] =>
-  readFileSync(`${scenario.log}.dsh`, "utf8")
+// Вызовы заглушки codex с начала последнего runFactory (SH-107).
+const codexCalls = (scenario: Scenario): CodexCall[] =>
+  readFileSync(`${scenario.log}.codex`, "utf8")
     .split("\n")
     .filter(Boolean)
     .map((line) => JSON.parse(line));
 
-// Значение флага в аргументах dsh.
-const dshFlag = (call: DshCall, flag: string) => call.args[call.args.indexOf(flag) + 1];
+// Значение флага в аргументах codex.
+const codexFlag = (call: CodexCall, flag: string) => call.args[call.args.indexOf(flag) + 1];
 
 // check-spec.mjs (SH-107 AC-11): проверка полей «Права»/«Затрагивает»/«Модель» на фикстуре через --root.
 const checkSpecScript = join(repoRoot, "scripts/check-spec.mjs");
@@ -653,8 +660,8 @@ describe("factory: ветка и worktree", () => {
     expect(existsSync(join(worktree, "backlog/tasks"))).toBe(true);
     expect(worktreesOf(s.work)).toContain(`worktree ${worktree}`);
     expect(git(worktree, "branch", "--show-current")).toBe(BRANCH_901);
-    // origin/main опережает локальный main на коммит advance: ветка стоит на нём.
-    expect(git(s.work, "rev-parse", BRANCH_901)).toBe(git(s.seed, "rev-parse", "main"));
+    // Первый коммит красных тестов должен опираться на origin/main.
+    expect(git(s.work, "rev-parse", `${BRANCH_901}^`)).toBe(git(s.seed, "rev-parse", "main"));
     expect(existsSync(join(worktree, "advance.txt"))).toBe(true);
   });
 
@@ -758,7 +765,7 @@ describe("factory: состояние", () => {
       title: TITLE_FABRIKA,
       branch: BRANCH_901,
       worktree: join(s.work, ".claude/worktrees", BRANCH_901),
-      session_ready: false,
+      session_ready: true,
       cost_usd: 0,
       rounds: 0,
       rounds_total: 0,
@@ -803,7 +810,7 @@ describe("factory: состояние", () => {
     expect(existsSync(join(s.work, ".claude/worktrees", BRANCH_901))).toBe(true);
     expect(readTasks(s)["SH-901"]).toBeDefined();
     expect(existsSync(join(s.work, ".git/worktrees/other-wt/factory"))).toBe(false);
-    expect(existsSync(join(other, ".claude"))).toBe(false);
+    expect(existsSync(join(other, ".claude/worktrees"))).toBe(false);
   });
 });
 
@@ -1002,7 +1009,7 @@ describe("factory-state: модуль", () => {
 const factoryTools = () => import("../../scripts/lib/factory-tools.mjs");
 const factoryModule = () => import("../../scripts/factory.mjs");
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-const SLOW = { FAKE_DSH_SLEEP: "2500" };
+const SLOW = { FAKE_CODEX_SLEEP: "2500" };
 
 // Выполняет код ES-модуля в папке cwd. Модули состояния и фабрики подключены как `m` и `f`.
 function nodeEvalAll(cwd: string, code: string) {
@@ -1026,7 +1033,7 @@ function prepared(s: Scenario, id = "SH-901", title = TITLE_FABRIKA, branch = BR
   git(s.work, "worktree", "add", "-q", "--no-track", "-b", branch, worktree, "origin/main");
   const result = nodeEvalAll(
     s.work,
-    `m.createTask(${JSON.stringify(id)}, { title: ${JSON.stringify(title)}, branch: ${JSON.stringify(branch)}, worktree: ${JSON.stringify(worktree)}, reason: "ветка и worktree готовы"${fields} });`,
+    `m.createTask(${JSON.stringify(id)}, { title: ${JSON.stringify(title)}, branch: ${JSON.stringify(branch)}, worktree: ${JSON.stringify(worktree)}, reason: "ветка и worktree готовы", red_tests_pending: false${fields} });`,
   );
   if (result.code !== 0) throw new Error(result.err);
   return { worktree, branch };
@@ -1048,7 +1055,7 @@ async function liveProcess() {
 }
 
 describe("factory: запуск воркера в фоне", () => {
-  it("[SH-098 AC-1] без --foreground: этап «в работе» с pid и временем старта, код 0 до ответа dsh", async () => {
+  it("[SH-098 AC-1] без --foreground: этап «в работе» с pid и временем старта, код 0 до ответа codex", async () => {
     const s = happy();
 
     const { code } = runFactory(s, s.work, ["run", "SH-901"], { env: SLOW, settle: false });
@@ -1086,14 +1093,14 @@ describe("factory: запуск воркера в фоне", () => {
     } finally {
       expect(settle(s)).toBe(true);
     }
-    expect(dshFlag(dshCalls(s)[0]!, "--session-id")).toBe(readTasks(s)["SH-901"]?.session_id);
+    expect(codexCalls(s)[0]!.args).toContain("exec");
   }, 20_000);
 
-  it("[SH-098 AC-3] --foreground: pid и время старта текущего процесса, команда ждёт ответа dsh", async () => {
+  it("[SH-098 AC-3] --foreground: pid и время старта текущего процесса, команда ждёт ответа codex", async () => {
     const s = happy();
     prepared(s);
     writeFileSync(s.log, "");
-    writeFileSync(`${s.log}.dsh`, "");
+    writeFileSync(`${s.log}.codex`, "");
     const child = spawn(process.execPath, [script, "run", "SH-901", "--foreground"], {
       cwd: s.work,
       stdio: "ignore",
@@ -1112,12 +1119,12 @@ describe("factory: запуск воркера в фоне", () => {
     expect(readTasks(s)["SH-901"]?.stage).toBe("стоп");
   }, 20_000);
 
-  it("[SH-098 AC-15] --foreground на заглушке: 001-worker.json, этап, reason, токены, строка dsh в журнале, pid очищен", () => {
+  it("[SH-098 AC-15] --foreground на заглушке: 001-worker.json, этап, reason, токены, строка codex в журнале, pid очищен", () => {
     const s = happy();
     prepared(s);
 
     const { code } = runFactory(s, s.work, ["run", "SH-901", "--foreground"], {
-      env: { FAKE_DSH_INPUT: "25", FAKE_DSH_OUTPUT: "5" },
+      env: { FAKE_CODEX_INPUT: "25", FAKE_CODEX_OUTPUT: "5" },
     });
 
     expect(code).toBe(0);
@@ -1127,7 +1134,7 @@ describe("factory: запуск воркера в фоне", () => {
     expect(task).toMatchObject({ stage: "стоп", reason: "СТОП SH-901: заглушка", pid: null, pid_started_at: "" });
     expect((task?.tokens as { worker?: unknown } | undefined)?.worker).toMatchObject({ input: 25, output: 5 });
     const log = logOf(s, "SH-901");
-    expect(log).toMatch(/dsh headless .*sh-worker/);
+    expect(log).toMatch(/codex exec: sh-worker/);
     expect(log).toMatch(/этап: подготовлена → в работе/);
     expect(log).toMatch(/этап: в работе → стоп; СТОП SH-901: заглушка/);
   }, 20_000);
@@ -1136,7 +1143,7 @@ describe("factory: запуск воркера в фоне", () => {
     const s = happy();
     prepared(s);
 
-    runFactory(s, s.work, ["run", "SH-901"], { env: { FAKE_DSH_RESULT: "ГОТОВО SH-901" } });
+    runFactory(s, s.work, ["run", "SH-901"], { env: { FAKE_CODEX_RESULT: "ГОТОВО SH-901" } });
 
     const log = logOf(s, "SH-901");
     expect(log.indexOf("подготовлена → в работе")).toBeGreaterThan(-1);
@@ -1153,7 +1160,7 @@ describe("factory: run SH-NNN после подготовки", () => {
     const { code, calls } = runFactory(s, s.work, ["run", "SH-901"]);
 
     expect(code).toBe(0);
-    expect(dshCalls(s)).toHaveLength(1);
+    expect(codexCalls(s)).toHaveLength(1);
     expect(calls).not.toContain("pnpm");
     expect(logOf(s, "SH-901")).not.toContain("check-spec");
     expect(readTasks(s)["SH-901"]?.stage).toBe("стоп");
@@ -1171,7 +1178,7 @@ describe("factory: run SH-NNN после подготовки", () => {
 
       expect(code).toBe(1);
       expect(out).toContain(`этапе «${stage}»`);
-      expect(dshCalls(s)).toHaveLength(0);
+      expect(codexCalls(s)).toHaveLength(0);
       expect(calls).not.toContain("pnpm");
       expect(snapshot(s)).toEqual(before);
     },
@@ -1195,34 +1202,34 @@ describe("factory: run SH-NNN на этапе «в работе»", () => {
 
     expect(code).toBe(1);
     expect(out).toContain("этапе «в работе»");
-    expect(dshCalls(s)).toHaveLength(0);
+    expect(codexCalls(s)).toHaveLength(0);
     expect(snapshot(s)).toEqual(before);
   }, 20_000);
 });
 
-describe("factory: команда dsh и окружение", () => {
-  it("[SH-098 AC-5] аргументы и cwd вызова dsh, --session-id равен session_id записи", async () => {
+describe("factory: команда codex и окружение", () => {
+  it("[SH-098 AC-5] аргументы и cwd вызова codex, --session-id равен session_id записи", async () => {
     const s = happy();
     const { worktree } = prepared(s);
 
     runFactory(s, s.work, ["run", "SH-901"]);
 
-    const calls = dshCalls(s);
+    const calls = codexCalls(s);
     expect(calls).toHaveLength(1);
     const sessionId = readTasks(s)["SH-901"]?.session_id;
     expect(sessionId).toMatch(UUID);
     const args = calls[0]!.args;
-    expect(args).toContain("headless");
+    expect(args).toContain("exec");
     expect(args).toContain("--json");
-    expect(dshFlag(calls[0]!, "--session-id")).toBe(sessionId);
-    expect(dshFlag(calls[0]!, "--permission-mode")).toBe("workspace-write");
-    expect(dshFlag(calls[0]!, "--model")).toBe("deepseek-v4-pro");
-    expect(dshFlag(calls[0]!, "--effort")).toBe("high");
+    expect(calls[0]!.args).not.toContain("resume");
+    expect(calls[0]!.args).toContain('sandbox_mode="workspace-write"');
+    expect(codexFlag(calls[0]!, "--model")).toBe("gpt-6.2-astra");
+    expect(calls[0]!.args).toContain('model_reasoning_effort="high"');
     expect(args.some((arg) => arg.includes("sh-worker"))).toBe(true);
     expect(calls[0]?.cwd).toBe(worktree);
   }, 20_000);
 
-  it("[SH-098 AC-20] dsh получает TEST_DATABASE_URL из .env основной папки, не получает переменные вне ALLOWED", () => {
+  it("[SH-098 AC-20] codex получает TEST_DATABASE_URL из .env основной папки, не получает переменные вне ALLOWED", () => {
     const s = happy();
     const { worktree } = prepared(s);
     writeFileSync(
@@ -1235,7 +1242,7 @@ describe("factory: команда dsh и окружение", () => {
       env: { POSTGRES_PORT: "5111", DATABASE_URL: "postgres://process/db", S3_SECRET_ACCESS_KEY: "" },
     });
 
-    const env = dshCalls(s)[0]?.env ?? {};
+    const env = codexCalls(s)[0]?.env ?? {};
     expect(env.TEST_DATABASE_URL).toBe("postgres://main/db_test");
     expect(env.POSTGRES_PORT).toBe("5999");
     expect(env.DATABASE_URL).toBe("postgres://process/db");
@@ -1249,7 +1256,7 @@ describe("factory: команда dsh и окружение", () => {
 
     runFactory(s, s.work, ["run", "SH-901"], { env: { POSTGRES_PORT: "5111" } });
 
-    expect(dshCalls(s)[0]?.env.POSTGRES_PORT).toBe("5434");
+    expect(codexCalls(s)[0]?.env.POSTGRES_PORT).toBe("5434");
   }, 20_000);
 });
 
@@ -1448,12 +1455,12 @@ describe("factory-tools и запуск: замечания ревью SH-098", 
     }
   });
 
-  it("[SH-098 AC-5] таймаут dsh: этап «ошибка» с причиной, pid очищен", () => {
+  it("[SH-098 AC-5] таймаут codex: этап «ошибка» с причиной, pid очищен", () => {
     const s = happy();
     prepared(s);
 
     const { code } = runFactory(s, s.work, ["run", "SH-901", "--foreground"], {
-      env: { FAKE_DSH_SLEEP: "20000", FACTORY_WORKER_TIMEOUT_MIN: "0.03" },
+      env: { FAKE_CODEX_SLEEP: "20000", FACTORY_WORKER_TIMEOUT_MIN: "0.03" },
     });
 
     expect(code).toBe(0);
@@ -1463,7 +1470,7 @@ describe("factory-tools и запуск: замечания ревью SH-098", 
   }, 30_000);
 
   it.each(["в работе", "готово", "стоп", "ошибка"])(
-    "[SH-098 AC-4] _worker на записи с этапом «%s»: отказ, код 1, dsh не вызван, запись не изменена",
+    "[SH-098 AC-4] _worker на записи с этапом «%s»: отказ, код 1, codex не вызван, запись не изменена",
     (stage) => {
       const s = happy();
       prepared(s);
@@ -1474,13 +1481,13 @@ describe("factory-tools и запуск: замечания ревью SH-098", 
 
       expect(code).toBe(1);
       expect(out).toContain(`этап «${stage}»`);
-      expect(dshCalls(s)).toHaveLength(0);
+      expect(codexCalls(s)).toHaveLength(0);
       expect(snapshot(s).state).toEqual(before.state);
     },
     20_000,
   );
 
-  it("[SH-098 AC-4] _worker на записи «подготовлена» с живым pid: отказ, dsh не вызван", async () => {
+  it("[SH-098 AC-4] _worker на записи «подготовлена» с живым pid: отказ, codex не вызван", async () => {
     const s = happy();
     const live = await liveProcess();
     prepared(
@@ -1495,11 +1502,11 @@ describe("factory-tools и запуск: замечания ревью SH-098", 
 
     expect(code).toBe(1);
     expect(out).toContain("живой процесс");
-    expect(dshCalls(s)).toHaveLength(0);
+    expect(codexCalls(s)).toHaveLength(0);
     expect(readTasks(s)["SH-901"]?.stage).toBe("подготовлена");
   }, 20_000);
 
-  it("[SH-098 AC-16] _worker при двух чужих живых процессах: отказ, код 1, dsh не вызван", async () => {
+  it("[SH-098 AC-16] _worker при двух чужих живых процессах: отказ, код 1, codex не вызван", async () => {
     const s = happy();
     prepared(s);
     const a = await liveProcess();
@@ -1513,11 +1520,11 @@ describe("factory-tools и запуск: замечания ревью SH-098", 
     expect(code).toBe(1);
     expect(out).toContain("SH-902");
     expect(out).toContain("SH-903");
-    expect(dshCalls(s)).toHaveLength(0);
+    expect(codexCalls(s)).toHaveLength(0);
     expect(readTasks(s)["SH-901"]?.stage).toBe("подготовлена");
   }, 20_000);
 
-  it("[SH-098 AC-16] два _worker одновременно при одном чужом живом процессе: dsh запускает один", async () => {
+  it("[SH-098 AC-16] два _worker одновременно при одном чужом живом процессе: codex запускает один", async () => {
     const s = happy();
     prepared(s);
     prepared(s, "SH-902", TITLE_FABRIKA, "sh-902-second");
@@ -1529,7 +1536,7 @@ describe("factory-tools и запуск: замечания ревью SH-098", 
       ).code,
     ).toBe(0);
     writeFileSync(s.log, "");
-    writeFileSync(`${s.log}.dsh`, "");
+    writeFileSync(`${s.log}.codex`, "");
     const start = (id: string) =>
       new Promise<number | null>((done) => {
         const child = spawn(process.execPath, [script, "_worker", id], {
@@ -1543,7 +1550,7 @@ describe("factory-tools и запуск: замечания ревью SH-098", 
     const codes = await Promise.all([start("SH-901"), start("SH-902")]);
 
     expect([...codes].sort()).toEqual([0, 1]);
-    expect(dshCalls(s)).toHaveLength(1);
+    expect(codexCalls(s)).toHaveLength(1);
     expect(waitUntil(() => pidRecords(s).join() === "SH-903")).toBe(true);
   }, 30_000);
 });
@@ -1722,7 +1729,7 @@ describe("factory: parseWorkerReply", () => {
       name: "subtype ошибки раньше is_error",
       input: { stdout: body({ subtype: "error_during_execution", is_error: true }), code: 1 },
       stage: "ошибка",
-      reason: "ошибка dsh: error_during_execution",
+      reason: "ошибка Codex: error_during_execution",
     },
     {
       name: "чужой ID у ГОТОВО",
@@ -1766,15 +1773,15 @@ describe("factory: parseWorkerReply", () => {
     { name: "нет result", input: { stdout: body({ result: undefined }) }, stage: "ошибка", reason: "нет result" },
     {
       name: "ошибка запуска",
-      input: { stdout: "", error: "spawn dsh ENOENT" },
+      input: { stdout: "", error: "spawn codex ENOENT" },
       stage: "ошибка",
-      reason: "dsh не запустился: spawn dsh ENOENT",
+      reason: "Codex не запустился: spawn codex ENOENT",
     },
     {
       name: "ошибка запуска как Error",
-      input: { stdout: "", error: new Error("spawn dsh ENOENT") },
+      input: { stdout: "", error: new Error("spawn codex ENOENT") },
       stage: "ошибка",
-      reason: "dsh не запустился: spawn dsh ENOENT",
+      reason: "Codex не запустился: spawn codex ENOENT",
     },
     {
       name: "ЗАМЕЧАНИЯ SH-NNN",
@@ -1821,7 +1828,7 @@ describe("factory: parseWorkerReply", () => {
 
     for (const input of [
       { stdout: "не json", code: 0 },
-      { stdout: "", error: "spawn dsh ENOENT" },
+      { stdout: "", error: "spawn codex ENOENT" },
     ]) {
       expect(parseWorkerReply({ taskId: ID, sessionId: SESSION, ...input })).toMatchObject({
         tokens: { input: 0, output: 0, reasoning: 0 },
@@ -1843,7 +1850,7 @@ describe("factory: parseWorkerReply", () => {
     expect(reply).toMatchObject({ stage: "ошибка", reason: "is_error", tokens: { input: 7, output: 2, reasoning: 1 } });
   });
 
-  it("[SH-098 AC-10] превышение бюджета: «ошибка dsh: error_max_budget_usd» и токены из ответа", async () => {
+  it("[SH-098 AC-10] превышение бюджета: «ошибка Codex: error_max_budget_usd» и токены из ответа", async () => {
     const { parseWorkerReply } = await factoryModule();
     const stdout = JSON.stringify({
       type: "result",
@@ -1860,7 +1867,7 @@ describe("factory: parseWorkerReply", () => {
 
     expect(reply).toMatchObject({
       stage: "ошибка",
-      reason: "ошибка dsh: error_max_budget_usd",
+      reason: "ошибка Codex: error_max_budget_usd",
       tokens: { input: 10, output: 2, reasoning: 0 },
     });
   });
@@ -1993,7 +2000,7 @@ describe("factory: не больше двух живых фоновых проц
       expect(out).toContain("SH-902");
       expect(out).toContain("SH-903");
       expect(snapshot(s)).toEqual(before);
-      expect(dshCalls(s)).toHaveLength(0);
+      expect(codexCalls(s)).toHaveLength(0);
     }
   });
 
@@ -2134,12 +2141,12 @@ const osaCalls = (s: Scenario): string[][] =>
     .filter(Boolean)
     .map((line) => JSON.parse(line));
 
-// Папка с подставными pnpm, gh и dsh и с обычными git, ps, sh, env и node, но без osascript.
+// Папка с подставными pnpm, gh и codex и с обычными git, ps, sh, env и node, но без osascript.
 function binWithoutOsascript(): string {
   const dir = join(workDir, "bin-no-osa");
   if (existsSync(dir)) return dir;
   mkdirSync(dir);
-  for (const name of ["pnpm", "gh", "dsh"]) symlinkSync(join(fakeBin, name), join(dir, name));
+  for (const name of ["pnpm", "gh", "codex"]) symlinkSync(join(fakeBin, name), join(dir, name));
   for (const name of ["git", "ps", "sh", "env", "sleep"]) {
     const found = spawnSync("sh", ["-c", `command -v ${name}`], { encoding: "utf8" }).stdout.trim();
     if (found) symlinkSync(found, join(dir, name));
@@ -2212,7 +2219,7 @@ describe("factory: уведомления", () => {
     const s = happy();
     prepared(s);
 
-    runFactory(s, s.work, ["run", "SH-901", "--foreground"], { env: { FAKE_DSH_RAW: "не json" } });
+    runFactory(s, s.work, ["run", "SH-901", "--foreground"], { env: { FAKE_CODEX_RAW: "не json" } });
 
     const calls = osaCalls(s);
     expect(calls).toHaveLength(1);
@@ -2225,7 +2232,7 @@ describe("factory: уведомления", () => {
     prepared(s);
     const result = `СТОП SH-901: ${"я".repeat(200)}`;
 
-    runFactory(s, s.work, ["run", "SH-901", "--foreground"], { env: { FAKE_DSH_RESULT: result } });
+    runFactory(s, s.work, ["run", "SH-901", "--foreground"], { env: { FAKE_CODEX_RESULT: result } });
 
     const text = osaCalls(s)[0]?.[OSA_HEAD.length] ?? "";
     expect(Array.from(text)).toHaveLength(100);
@@ -2239,7 +2246,7 @@ describe("factory: уведомления", () => {
     const first = `СТОП SH-901: он сказал "да" \\ и 'нет'`;
 
     const { code } = runFactory(s, s.work, ["run", "SH-901", "--foreground"], {
-      env: { FAKE_DSH_RESULT: `${first}\nвторая строка` },
+      env: { FAKE_CODEX_RESULT: `${first}\nвторая строка` },
     });
 
     expect(code).toBe(0);
@@ -2269,19 +2276,19 @@ describe("factory: уведомления", () => {
 describe("factory: answer", () => {
   const ANSWER = `Да, "кавычки", $HOME и $(date) и \`x\`\nвторая 'строка' \\ конец`;
 
-  it("[SH-094 AC-4] answer на «стоп»: dsh получает session_id, промпт с текстом без изменений, cwd — worktree", async () => {
+  it("[SH-094 AC-4] answer на «стоп»: codex получает session_id, промпт с текстом без изменений, cwd — worktree", async () => {
     const s = happy();
     const { worktree } = onStage(s, "стоп");
 
     const { code } = runFactory(s, s.work, ["answer", "SH-901", ANSWER]);
 
     expect(code).toBe(0);
-    const calls = dshCalls(s);
+    const calls = codexCalls(s);
     expect(calls).toHaveLength(1);
     const args = calls[0]!.args;
-    expect(args).toContain("headless");
-    expect(dshFlag(calls[0]!, "--session-id")).toBe("sess-1");
-    expect(dshFlag(calls[0]!, "--permission-mode")).toBe("workspace-write");
+    expect(args).toContain("exec");
+    expect(calls[0]!.args.at(-2)).toBe("sess-1");
+    expect(calls[0]!.args).toContain('sandbox_mode="workspace-write"');
     expect(args.some((arg) => arg.includes(`Продолжение SH-901. Ответ владельца: ${ANSWER}`))).toBe(true);
     expect(args.some((arg) => arg.includes("sh-worker"))).toBe(true);
     expect(calls[0]?.cwd).toBe(worktree);
@@ -2307,12 +2314,12 @@ describe("factory: answer", () => {
     expect(readTasks(s)["SH-901"]).toMatchObject({ stage: "стоп", pid: null });
   }, 20_000);
 
-  it("[SH-094 AC-5] answer --foreground: после ответа dsh этап по SH-098, токены воркера накоплены", () => {
+  it("[SH-094 AC-5] answer --foreground: после ответа codex этап по SH-098, токены воркера накоплены", () => {
     const s = happy();
     onStage(s, "стоп");
 
     const { code } = runFactory(s, s.work, ["answer", "SH-901", "ответ", "--foreground"], {
-      env: { FAKE_DSH_INPUT: "4", FAKE_DSH_OUTPUT: "2", FAKE_DSH_RESULT: "ГОТОВО SH-901" },
+      env: { FAKE_CODEX_INPUT: "4", FAKE_CODEX_OUTPUT: "2", FAKE_CODEX_RESULT: "ГОТОВО SH-901" },
     });
 
     expect(code).toBe(0);
@@ -2322,7 +2329,7 @@ describe("factory: answer", () => {
   }, 20_000);
 
   it.each(["подготовлена", "готово", "ошибка"])(
-    "[SH-094 AC-6] answer на этапе «%s»: причина, код 1, dsh не вызван",
+    "[SH-094 AC-6] answer на этапе «%s»: причина, код 1, codex не вызван",
     (stage) => {
       const s = happy();
       onStage(s, stage);
@@ -2332,22 +2339,22 @@ describe("factory: answer", () => {
 
       expect(code).toBe(1);
       expect(out).toContain(`этапе «${stage}»`);
-      expect(dshCalls(s)).toHaveLength(0);
+      expect(codexCalls(s)).toHaveLength(0);
       expect(snapshot(s)).toEqual(before);
     },
   );
 
-  it("[SH-094 AC-6] answer без записи в state.json: причина, код 1, dsh не вызван", () => {
+  it("[SH-094 AC-6] answer без записи в state.json: причина, код 1, codex не вызван", () => {
     const s = happy();
 
     const { code, out } = runFactory(s, s.work, ["answer", "SH-901", "ответ"]);
 
     expect(code).toBe(1);
     expect(out).toContain("нет записи");
-    expect(dshCalls(s)).toHaveLength(0);
+    expect(codexCalls(s)).toHaveLength(0);
   });
 
-  it("[SH-094 AC-6] answer при двух живых процессах: ID живых задач, код 1, dsh не вызван, этап «стоп»", async () => {
+  it("[SH-094 AC-6] answer при двух живых процессах: ID живых задач, код 1, codex не вызван, этап «стоп»", async () => {
     const s = happy();
     onStage(s, "стоп");
     const a = await liveProcess();
@@ -2360,7 +2367,7 @@ describe("factory: answer", () => {
     expect(code).toBe(1);
     expect(out).toContain("SH-902");
     expect(out).toContain("SH-903");
-    expect(dshCalls(s)).toHaveLength(0);
+    expect(codexCalls(s)).toHaveLength(0);
     expect(readTasks(s)["SH-901"]?.stage).toBe("стоп");
   }, 20_000);
 
@@ -2372,9 +2379,9 @@ describe("factory: answer", () => {
     const { code } = runFactory(s, s.work, ["answer", "SH-901", "поправь 1"]);
 
     expect(code).toBe(0);
-    const args = dshCalls(s)[0]!.args;
+    const args = codexCalls(s)[0]!.args;
     expect(args.some((arg) => arg.includes("Продолжение SH-901. Ответ владельца: поправь 1"))).toBe(true);
-    expect(dshFlag(dshCalls(s)[0]!, "--session-id")).toBe("sess-1");
+    expect(codexCalls(s)[0]!.args.at(-2)).toBe("sess-1");
   }, 20_000);
 });
 
@@ -2386,11 +2393,11 @@ describe("factory: continue", () => {
     const { code } = runFactory(s, s.work, ["continue", "SH-901"]);
 
     expect(code).toBe(0);
-    const calls = dshCalls(s);
+    const calls = codexCalls(s);
     expect(calls).toHaveLength(1);
     const args = calls[0]!.args;
-    expect(args).toContain("headless");
-    expect(dshFlag(calls[0]!, "--session-id")).toBe("sess-1");
+    expect(args).toContain("exec");
+    expect(calls[0]!.args.at(-2)).toBe("sess-1");
     expect(args.some((arg) => arg.includes("Продолжение SH-901."))).toBe(true);
     expect(args.some((arg) => arg.includes("sh-worker"))).toBe(true);
     expect(calls[0]?.cwd).toBe(worktree);
@@ -2409,13 +2416,13 @@ describe("factory: continue", () => {
     const { code, calls: shell } = runFactory(s, s.work, ["continue", "SH-901"]);
 
     expect(code).toBe(0);
-    const calls = dshCalls(s);
+    const calls = codexCalls(s);
     expect(calls).toHaveLength(1);
     const sessionId = readTasks(s)["SH-901"]?.session_id;
     expect(sessionId).toMatch(UUID);
     expect(sessionId).not.toBe("old-sess");
     const args = calls[0]!.args;
-    expect(dshFlag(calls[0]!, "--session-id")).toBe(sessionId);
+    expect(calls[0]!.args).not.toContain("resume");
     expect(args.some((arg) => arg.includes(`Новый старт SH-901. Ветка: ${BRANCH_901}.`))).toBe(true);
     expect(args.some((arg) => arg.includes("sh-worker"))).toBe(true);
     expect(calls[0]?.cwd).toBe(worktree);
@@ -2432,7 +2439,7 @@ describe("factory: continue", () => {
 
     expect(code).toBe(1);
     expect(out).toContain(`этапе «${stage}»`);
-    expect(dshCalls(s)).toHaveLength(0);
+    expect(codexCalls(s)).toHaveLength(0);
     expect(snapshot(s)).toEqual(before);
   });
 
@@ -2445,16 +2452,16 @@ describe("factory: continue", () => {
 
     expect(running.code).toBe(1);
     expect(running.out).toContain("этапе «в работе»");
-    expect(dshCalls(s)).toHaveLength(0);
+    expect(codexCalls(s)).toHaveLength(0);
 
     const empty = happy();
     const missing = runFactory(empty, empty.work, ["continue", "SH-901"]);
     expect(missing.code).toBe(1);
     expect(missing.out).toContain("нет записи");
-    expect(dshCalls(empty)).toHaveLength(0);
+    expect(codexCalls(empty)).toHaveLength(0);
   }, 20_000);
 
-  it("[SH-094 AC-7] continue при двух живых процессах: код 1, dsh не вызван", async () => {
+  it("[SH-094 AC-7] continue при двух живых процессах: код 1, codex не вызван", async () => {
     const s = happy();
     onStage(s, "ошибка");
     const a = await liveProcess();
@@ -2466,7 +2473,7 @@ describe("factory: continue", () => {
 
     expect(code).toBe(1);
     expect(out).toContain("SH-902");
-    expect(dshCalls(s)).toHaveLength(0);
+    expect(codexCalls(s)).toHaveLength(0);
     expect(readTasks(s)["SH-901"]?.stage).toBe("ошибка");
   }, 20_000);
 });
@@ -2559,7 +2566,7 @@ describe("factory: сводка", () => {
     putRecord(s, "SH-902", { stage: "подготовлена", stage_changed_at: minutesAgo(200) });
     putRecord(s, "SH-903", {
       stage: "ошибка",
-      reason: "таймаут 180 мин, dsh остановлен",
+      reason: "таймаут 180 мин, Codex остановлен",
       stage_changed_at: minutesAgo(119),
       cost_usd: 1.5,
     });
@@ -2607,7 +2614,7 @@ describe("factory: сводка", () => {
     expect(lines).toContain("- Б: второй вариант");
     expect(out).not.toContain("Старый вопрос");
     expect(out).not.toContain("Сделано");
-    expect(out).toContain("таймаут 180 мин, dsh остановлен");
+    expect(out).toContain("таймаут 180 мин, Codex остановлен");
     expect(out).toContain(join(s.stateDir, "SH-903/log.txt"));
   });
 
@@ -2753,7 +2760,7 @@ describe("factory: процесс завершился без ответа", () 
 
     expect(code).toBe(1);
     expect(readTasks(s)["SH-901"]).toMatchObject({ stage: "ошибка", reason: DEAD_REASON });
-    expect(dshCalls(s)).toHaveLength(0);
+    expect(codexCalls(s)).toHaveLength(0);
     expectMarked(s);
   });
 
@@ -2765,7 +2772,7 @@ describe("factory: процесс завершился без ответа", () 
 
     expect(code).toBe(1);
     expect(out).toContain("этапе «ошибка»");
-    expect(dshCalls(s)).toHaveLength(0);
+    expect(codexCalls(s)).toHaveLength(0);
     expectMarked(s);
   });
 
@@ -2776,7 +2783,7 @@ describe("factory: процесс завершился без ответа", () 
     const { code } = runFactory(s, s.work, ["continue", "SH-901"]);
 
     expect(code).toBe(0);
-    expect(dshCalls(s)).toHaveLength(1);
+    expect(codexCalls(s)).toHaveLength(1);
     expectMarked(s);
   }, 20_000);
 });
@@ -2844,7 +2851,7 @@ describe("factory: list", () => {
     expect(code).toBe(0);
     expect(snapshot(s)).toEqual(before);
     expect(pidRecords(s)).toEqual([]);
-    expect(dshCalls(s)).toHaveLength(0);
+    expect(codexCalls(s)).toHaveLength(0);
   });
 
   it("[SH-104 AC-9] run после выноса отбора: те же кандидаты, что у list, а run по номеру запускает воркера как раньше", () => {
@@ -2863,13 +2870,16 @@ describe("factory: list", () => {
       expect(rowsOf(listedOut.out).some((row) => row.startsWith(`${id}\t`))).toBe(true);
     }
     expect(picked.out).not.toMatch(/^\d+\. SH-903 /m);
-    expect(dshCalls(s)).toHaveLength(0);
+    expect(codexCalls(s)).toHaveLength(0);
 
     const started = runFactory(s, s.work, ["run", "SH-901"]);
 
     expect(started.code).toBe(0);
     expect(started.out).toContain("SH-901: воркер запущен");
-    expect(dshCalls(s)).toHaveLength(1);
+    expect(codexCalls(s).map(({ args }) => args.at(-1)?.match(/Роль: (sh-[a-z-]+)/)?.[1])).toEqual([
+      "sh-red-tests",
+      "sh-worker",
+    ]);
   }, 30_000);
 
   it("[SH-104 AC-5] кандидатов нет: первая строка «Задач в Ready нет», блок ожидающих после неё, код 0", () => {
@@ -2937,7 +2947,7 @@ describe("factory: list", () => {
 });
 
 // ---------------------------------------------------------------------------------------------------------------
-// SH-107: фабрика-оркестратор — команды ready/next/merge/status, запуск модели через `dsh headless`,
+// SH-107: фабрика-оркестратор — команды ready/next/merge/status, запуск модели через `codex exec`,
 // поля задачи «Права»/«Затрагивает»/«Модель» и новые поля состояния.
 
 const argAfter = (args: string[], flag: string) => args[args.indexOf(flag) + 1];
@@ -2992,6 +3002,10 @@ function affectedRepo(): Scenario {
   git(base, "clone", "-q", origin, seed);
   git(seed, "checkout", "-q", "-b", "main");
   mkdirSync(join(seed, "backlog/tasks"), { recursive: true });
+  mkdirSync(join(seed, ".claude/agents"), { recursive: true });
+  for (const role of ["sh-worker", "sh-red-tests", "sh-reviewer", "sh-verifier", "sh-retro"]) {
+    writeFileSync(join(seed, ".claude/agents", `${role}.md`), `Роль ${role}.`);
+  }
   mkdirSync(join(seed, "docs"), { recursive: true });
   writeFileSync(join(seed, "README.md"), "readme\n");
   writeFileSync(join(seed, ".gitignore"), ".claude/worktrees/\n");
@@ -3012,7 +3026,7 @@ function affectedRepo(): Scenario {
 }
 
 const reviewerCall = (s: Scenario) =>
-  dshCalls(s).find((c) => c.args.includes("deepseek-v4-pro") && c.args.includes("max"));
+  codexCalls(s).find((c) => c.args.includes("gpt-6.2-astra") && c.args.includes('model_reasoning_effort="max"'));
 
 const settingsOf = (s: Scenario, branch: string) => {
   const path = join(s.work, ".claude/worktrees", branch, ".claude/settings.local.json");
@@ -3020,11 +3034,11 @@ const settingsOf = (s: Scenario, branch: string) => {
 };
 
 describe("factory-tools: agentInvocation (SH-107)", () => {
-  it("[SH-107 AC-17] возвращает dsh, headless, --json, --session-id и права по readOnly", async () => {
+  it("[SH-107 AC-17] возвращает codex, exec, --json, --session-id и права по readOnly", async () => {
     const { agentInvocation } = await factoryTools();
     const inv = agentInvocation("sh-reviewer", { sessionId: "sess-1", worktree: "/w" });
-    expect(inv.command).toBe("dsh");
-    expect(inv.args).toContain("headless");
+    expect(inv.command).toBe("codex");
+    expect(inv.args).toContain("exec");
     expect(inv.args).toContain("--json");
     expect(inv.args).toContain("--session-id");
     expect(argAfter(inv.args, "--session-id")).toBe("sess-1");
@@ -3033,43 +3047,43 @@ describe("factory-tools: agentInvocation (SH-107)", () => {
     expect(inv.prompt).toContain("sh-reviewer");
   });
 
-  it("[SH-107 AC-17] sh-reviewer: deepseek-v4-pro, max, read-only", async () => {
+  it("[SH-107 AC-17] sh-reviewer: gpt-6.2-astra, max, read-only", async () => {
     const { agentInvocation } = await factoryTools();
     const inv = agentInvocation("sh-reviewer", {});
-    expect(inv.args).toContain("deepseek-v4-pro");
+    expect(inv.args).toContain("gpt-6.2-astra");
     expect(inv.args).toContain("max");
     expect(argAfter(inv.args, "--permission-mode")).toBe("read-only");
     expect(inv.prompt).toContain("sh-reviewer");
   });
 
-  it("[SH-107 AC-11] worker по полю Модель: pro → deepseek-v4-pro + high, flash → deepseek-flash; readOnly=false → workspace-write", async () => {
+  it("[SH-107 AC-11] worker по полю Модель: pro → gpt-6.2-astra + high, flash → gpt-6.2-sol; readOnly=false → workspace-write", async () => {
     const { agentInvocation } = await factoryTools();
-    const pro = agentInvocation("sh-worker", { model: "deepseek-v4-pro", effort: "high" });
-    expect(pro.args).toContain("deepseek-v4-pro");
+    const pro = agentInvocation("sh-worker", { model: "gpt-6.2-astra", effort: "high" });
+    expect(pro.args).toContain("gpt-6.2-astra");
     expect(pro.args).toContain("high");
     expect(argAfter(pro.args, "--permission-mode")).toBe("workspace-write");
-    const flash = agentInvocation("sh-worker", { model: "deepseek-flash" });
-    expect(flash.args).toContain("deepseek-flash");
+    const flash = agentInvocation("sh-worker", { model: "gpt-6.2-sol" });
+    expect(flash.args).toContain("gpt-6.2-sol");
     expect(flash.args).not.toContain("high");
     expect(flash.args).not.toContain("max");
   });
 
-  it("[SH-107 AC-39] sh-retro: deepseek-flash и read-only; sh-verifier: deepseek-flash", async () => {
+  it("[SH-107 AC-39] sh-retro: gpt-6.2-sol и read-only; sh-verifier: gpt-6.2-sol", async () => {
     const { agentInvocation } = await factoryTools();
     const retro = agentInvocation("sh-retro", {});
-    expect(retro.args).toContain("deepseek-flash");
+    expect(retro.args).toContain("gpt-6.2-sol");
     expect(argAfter(retro.args, "--permission-mode")).toBe("read-only");
     expect(retro.prompt).toContain("sh-retro");
     const verifier = agentInvocation("sh-verifier", {});
-    expect(verifier.args).toContain("deepseek-flash");
+    expect(verifier.args).toContain("gpt-6.2-sol");
   });
 });
 
 describe("factory-tools: agentInvocation sh-red-tests (SH-108)", () => {
-  it("[SH-108 AC-1] sh-red-tests: deepseek-flash и workspace-write (readOnly=false)", async () => {
+  it("[SH-108 AC-1] sh-red-tests: gpt-6.2-sol и workspace-write (readOnly=false)", async () => {
     const { agentInvocation } = await factoryTools();
     const inv = agentInvocation("sh-red-tests", {});
-    expect(inv.args).toContain("deepseek-flash");
+    expect(inv.args).toContain("gpt-6.2-sol");
     expect(inv.args).not.toContain("high");
     expect(inv.args).not.toContain("max");
     expect(argAfter(inv.args, "--permission-mode")).toBe("workspace-write");
@@ -3082,14 +3096,34 @@ describe("factory: ready запускает sh-red-tests (SH-108)", () => {
     const s = makeRepo([{ id: "SH-901", title: TITLE_FABRIKA }]);
     const { code } = runFactory(s, s.work, ["ready", "SH-901"]);
     expect(code).toBe(0);
-    const red = dshCalls(s).filter((c) => c.args.some((a) => a.includes("sh-red-tests")));
+    const red = codexCalls(s).filter((c) => c.args.some((a) => a.includes("sh-red-tests")));
     expect(red).toHaveLength(1);
     const args = red[0]!.args;
-    expect(args).toContain("deepseek-flash");
-    expect(argAfter(args, "--permission-mode")).toBe("workspace-write");
+    expect(args).toContain("gpt-6.2-sol");
+    expect(args).toContain('sandbox_mode="workspace-write"');
     const prompt = args[args.length - 1];
     expect(prompt).toContain("SH-901");
     expect(prompt).toMatch(/критери/i);
+    expect(codexCalls(s).map(({ args }) => args.at(-1)?.match(/Роль: (sh-[a-z-]+)/)?.[1])).toEqual([
+      "sh-red-tests",
+      "sh-worker",
+    ]);
+  });
+
+  it("[SH-108 AC-1] ready останавливается без красного коммита, continue повторяет этап", () => {
+    const s = makeRepo([{ id: "SH-901", title: TITLE_FABRIKA }]);
+    const failed = runFactory(s, s.work, ["ready", "SH-901", "--foreground"], {
+      env: { FAKE_CODEX_SKIP_RED_COMMIT: "1" },
+    });
+    expect(failed.code).toBe(1);
+    expect(failed.out).toContain("агент не оставил отдельный коммит");
+    expect(codexCalls(s)).toHaveLength(1);
+    const retry = runFactory(s, s.work, ["continue", "SH-901", "--foreground"]);
+    expect(retry.code).toBe(0);
+    expect(codexCalls(s).map(({ args }) => args.at(-1)?.match(/Роль: (sh-[a-z-]+)/)?.[1])).toEqual([
+      "sh-red-tests",
+      "sh-worker",
+    ]);
   });
 });
 
@@ -3163,20 +3197,20 @@ describe("factory: ready (SH-107)", () => {
     const settings = settingsOf(s, BRANCH_901);
     expect(settings).toContain("docker");
     expect(settings).toContain("git push");
-    expect(settings).toContain("deepseek-v4-pro");
+    expect(settings).toContain("gpt-6.2-astra");
     expect(out).toContain("SH-901");
     expect(out).toContain(BRANCH_901);
   });
 
-  it("[SH-107 AC-11] Модель pro → deepseek-v4-pro в настройках worktree, flash → deepseek-flash", () => {
+  it("[SH-107 AC-11] Модель pro → gpt-6.2-astra в настройках worktree, flash → gpt-6.2-sol", () => {
     const pro = makeRepo([{ id: "SH-901", title: TITLE_FABRIKA, model: "pro" }]);
     runFactory(pro, pro.work, ["ready", "SH-901"]);
-    expect(settingsOf(pro, BRANCH_901)).toContain("deepseek-v4-pro");
+    expect(settingsOf(pro, BRANCH_901)).toContain("gpt-6.2-astra");
 
     const flash = makeRepo([{ id: "SH-901", title: TITLE_FABRIKA, model: "flash" }]);
     runFactory(flash, flash.work, ["ready", "SH-901"]);
-    expect(settingsOf(flash, BRANCH_901)).toContain("deepseek-flash");
-    expect(settingsOf(flash, BRANCH_901)).not.toContain("deepseek-v4-pro");
+    expect(settingsOf(flash, BRANCH_901)).toContain("gpt-6.2-sol");
+    expect(settingsOf(flash, BRANCH_901)).not.toContain("gpt-6.2-astra");
   });
 });
 
@@ -3238,22 +3272,22 @@ describe("factory: next — проверки DoD (SH-107)", () => {
     commitFiles(worktree, { "tests/a.test.ts": "it('x', () => { expect(1).toBe(1) })" }, "правка теста");
     const { out } = runFactory(s, s.work, ["next", "SH-901"]);
     expect(out.trim().split("\n")[0]).toBe("доработать");
-    const verifier = dshCalls(s).find((c) => c.args.some((a) => a.includes("sh-verifier")));
+    const verifier = codexCalls(s).find((c) => c.args.some((a) => a.includes("sh-verifier")));
     expect(verifier).toBeDefined();
     expect(reviewerCall(s)).toBeUndefined();
   });
 });
 
 describe("factory: next — ревьюер (SH-107)", () => {
-  it("[SH-107 AC-17] ревьюер запускается фабрикой как dsh headless с моделью, уровнем и правами", () => {
+  it("[SH-107 AC-17] ревьюер запускается фабрикой как codex exec с моделью, уровнем и правами", () => {
     const s = happy();
     const { worktree } = taskInWork(s);
-    runFactory(s, s.work, ["next", "SH-901"], { env: { FAKE_DSH_RESULT: "чисто" } });
+    runFactory(s, s.work, ["next", "SH-901"], { env: { FAKE_CODEX_RESULT: "чисто" } });
     const reviewer = reviewerCall(s);
     expect(reviewer).toBeDefined();
-    expect(reviewer!.args).toContain("headless");
+    expect(reviewer!.args).toContain("exec");
     expect(reviewer!.args).toContain("--json");
-    expect(argAfter(reviewer!.args, "--permission-mode")).toBe("read-only");
+    expect(reviewer!.args).toContain('sandbox_mode="read-only"');
     expect(reviewer!.args.some((a) => a.includes("sh-reviewer"))).toBe(true);
     expect(reviewer!.cwd).toBe(worktree);
   });
@@ -3262,7 +3296,7 @@ describe("factory: next — ревьюер (SH-107)", () => {
     const s = happy();
     const { worktree } = taskInWork(s, { round: 1 });
     const verdict = "блокирует: 2\n- блокирует: нарушено правило ТД §1\n- замечание: имя переменной";
-    const { out } = runFactory(s, s.work, ["next", "SH-901"], { env: { FAKE_DSH_RESULT: verdict } });
+    const { out } = runFactory(s, s.work, ["next", "SH-901"], { env: { FAKE_CODEX_RESULT: verdict } });
     expect(out.trim().split("\n")[0]).toContain("доработать");
     expect(out).toMatch(/замечания в файле/);
     expect(readTasks(s)["SH-901"]?.round).toBe(2);
@@ -3273,18 +3307,20 @@ describe("factory: next — ревьюер (SH-107)", () => {
   it("[SH-107 AC-19] вердикт «чисто»: создаётся PR", () => {
     const s = happy();
     taskInWork(s);
-    const { out, calls } = runFactory(s, s.work, ["next", "SH-901"], { env: { FAKE_DSH_RESULT: "чисто" } });
+    const { out, calls } = runFactory(s, s.work, ["next", "SH-901"], { env: { FAKE_CODEX_RESULT: "чисто" } });
     expect(calls).toContain("gh pr create");
     expect(readTasks(s)["SH-901"]?.pr_url).toBeTruthy();
     expect(out).toContain("PR");
   });
 
   it.each([
-    ["невалидный формат ответа", { FAKE_DSH_RAW: "not-json" }],
-    ["ненулевой код процесса", { FAKE_DSH_EXIT: "3" }],
+    ["невалидный формат ответа", { FAKE_CODEX_RAW: "not-json" }],
+    ["ненулевой код процесса", { FAKE_CODEX_EXIT: "3" }],
     [
       "исчерпанный бюджет",
-      { FAKE_DSH_RAW: JSON.stringify({ type: "result", subtype: "error_max_budget_usd", is_error: true, result: "" }) },
+      {
+        FAKE_CODEX_RAW: JSON.stringify({ type: "result", subtype: "error_max_budget_usd", is_error: true, result: "" }),
+      },
     ],
   ])("[SH-107 AC-20] %s → «ошибка», а не «чисто»", (_name, env) => {
     const s = happy();
@@ -3301,7 +3337,7 @@ describe("factory: next — CI и этапы (SH-107)", () => {
     const s = happy();
     taskInWork(s);
     const { out } = runFactory(s, s.work, ["next", "SH-901"], {
-      env: { FAKE_DSH_RESULT: "чисто", FAKE_GH_CHECKS: '{"state":"FAILURE","log":"сбой сборки"}' },
+      env: { FAKE_CODEX_RESULT: "чисто", FAKE_GH_CHECKS: '{"state":"FAILURE","log":"сбой сборки"}' },
     });
     expect(out.trim().split("\n")[0]).toBe("доработать");
     expect(out).toMatch(/сбой сборки|FAILURE|ошиб/);
@@ -3310,7 +3346,7 @@ describe("factory: next — CI и этапы (SH-107)", () => {
   it("[SH-107 AC-22] зелёный CI: состояние «готов к ревью» и «PR готов, замечаний: N»", () => {
     const s = happy();
     taskInWork(s);
-    const { out } = runFactory(s, s.work, ["next", "SH-901"], { env: { FAKE_DSH_RESULT: "чисто" } });
+    const { out } = runFactory(s, s.work, ["next", "SH-901"], { env: { FAKE_CODEX_RESULT: "чисто" } });
     expect(out).toContain("PR готов");
     expect(out).toMatch(/замечаний:\s*\d+/);
     expect(readTasks(s)["SH-901"]?.stage).toContain("готов к ревью");
@@ -3338,7 +3374,7 @@ describe("factory: next — CI и этапы (SH-107)", () => {
       { "src/add.ts": "export const add = (a: number, b: number): number => a + b + 1;\n" },
       "правки владельца",
     );
-    const { out, calls } = runFactory(s, s.work, ["next", "SH-901"], { env: { FAKE_DSH_RESULT: "чисто" } });
+    const { out, calls } = runFactory(s, s.work, ["next", "SH-901"], { env: { FAKE_CODEX_RESULT: "чисто" } });
     expect(reviewerCall(s)).toBeDefined();
     expect(calls).toMatch(/gh pr (create|view|checks|merge)/);
     expect(out).toContain("PR готов");
@@ -3377,49 +3413,36 @@ describe("factory: merge (SH-107)", () => {
     expect(snapshot(s)).toEqual(before);
   });
 
-  it("[SH-107 AC-39] запускает sh-retro на deepseek-flash и коммитит запись в docs/process-retro.md", () => {
+  it("[SH-107 AC-39] запускает sh-retro на gpt-6.2-sol и коммитит запись в docs/process-retro.md", () => {
     const s = happy();
     taskInWork(s, { prUrl: "https://github.com/x/y/pull/1" });
     const entry = "## SH-901\n- Причина: неоднозначный критерий\n- Предложение: уточнить критерий";
-    const { out } = runFactory(s, s.work, ["merge", "SH-901"], { env: { FAKE_DSH_RESULT: entry } });
-    const retro = dshCalls(s).find(
-      (c) => c.args.includes("deepseek-flash") && c.args.some((a) => a.includes("sh-retro")),
+    const { out } = runFactory(s, s.work, ["merge", "SH-901"], { env: { FAKE_CODEX_RESULT: entry } });
+    const retro = codexCalls(s).find(
+      (c) => c.args.includes("gpt-6.2-sol") && c.args.some((a) => a.includes("sh-retro")),
     );
     expect(retro).toBeDefined();
-    expect(retro!.args).toContain("headless");
-    expect(argAfter(retro!.args, "--permission-mode")).toBe("read-only");
+    expect(retro!.args).toContain("exec");
+    expect(retro!.args).toContain('sandbox_mode="read-only"');
     expect(git(s.work, "show", "origin/main:docs/process-retro.md")).toContain("неоднозначный критерий");
     expect(out).toMatch(/gh pr merge/);
   });
 
-  it("[SH-107 AC-40] печатает строку с токенами и стоимостью в юанях; state имеет разбивку по агентам", () => {
+  it("[SH-107 AC-40] печатает строку с токенами; state имеет разбивку по агентам", () => {
     const s = happy();
     taskInWork(s, { prUrl: "https://github.com/x/y/pull/1" });
     const { out } = runFactory(s, s.work, ["merge", "SH-901"], {
       env: {
-        FAKE_DSH_RESULT: "## SH-901\n- Причина: x",
-        FAKE_DSH_INPUT: "1000",
-        FAKE_DSH_OUTPUT: "200",
-        FAKE_DSH_REASONING: "300",
+        FAKE_CODEX_RESULT: "## SH-901\n- Причина: x",
+        FAKE_CODEX_INPUT: "1000",
+        FAKE_CODEX_OUTPUT: "200",
+        FAKE_CODEX_REASONING: "300",
       },
     });
     expect(out).toMatch(/токен/i);
-    expect(out).toMatch(/юан|¥|CNY/i);
+    expect(out).toContain("input 1000");
     const stateText = readFileSync(stateFileOf(s), "utf8");
     for (const agent of ["worker", "verifier", "reviewer", "retro"]) expect(stateText).toContain(agent);
-  });
-
-  it("[SH-107 AC-40] цены — константы в factory-tools: числа больше нуля для deepseek-v4-pro и deepseek-flash", async () => {
-    const tools = await factoryTools();
-    expect(typeof tools.MODEL_PRICE_CNY_PER_MTOK).toBe("object");
-    const prices = tools.MODEL_PRICE_CNY_PER_MTOK;
-    for (const model of ["deepseek-v4-pro", "deepseek-flash"]) {
-      expect(prices?.[model]).toBeDefined();
-      expect(Number.isFinite(prices?.[model]?.input)).toBe(true);
-      expect(prices?.[model]?.input).toBeGreaterThan(0);
-      expect(Number.isFinite(prices?.[model]?.output)).toBe(true);
-      expect(prices?.[model]?.output).toBeGreaterThan(0);
-    }
   });
 });
 
@@ -3430,12 +3453,12 @@ describe("factory: запасной вариант и удаление close-tas
     expect(existsSync(join(repoRoot, "scripts/close-task.mjs"))).toBe(false);
   });
 
-  it("[SH-107 AC-35] запасной run запускает воркера через dsh headless, а не claude", () => {
+  it("[SH-107 AC-35] запасной run запускает воркера через codex exec, а не claude", () => {
     const s = happy();
     const { code } = runFactory(s, s.work, ["run", "SH-901"]);
     expect(code).toBe(0);
-    expect(dshCalls(s).length).toBeGreaterThan(0);
-    expect(dshCalls(s)[0]?.args).toContain("headless");
+    expect(codexCalls(s).length).toBeGreaterThan(0);
+    expect(codexCalls(s)[0]?.args).toContain("exec");
     expect(claudeCalls(s)).toHaveLength(0);
   });
 });

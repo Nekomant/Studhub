@@ -25,16 +25,16 @@ const toolList = (value: unknown) =>
   (Array.isArray(value) ? value : String(value).split(",")).map((tool) => String(tool).trim()).filter(Boolean);
 
 describe("[SH-090 AC-1] субагент sh-spec-critic", () => {
-  it("[SH-090 AC-1] tools только Read, Bash, Grep, Glob, модель deepseek-flash", () => {
+  it("[SH-090 AC-1] tools только Read, Bash, Grep, Glob, модель gpt-6.2-sol", () => {
     const { meta } = agentFile();
     expect(meta.name).toBe("sh-spec-critic");
-    expect(meta.model).toBe("deepseek-flash");
+    expect(meta.model).toBe("gpt-6.2-sol");
     expect(toolList(meta.tools).sort()).toEqual(["Bash", "Glob", "Grep", "Read"]);
   });
 
-  it("[SH-108 AC-4] sh-spec-critic работает на deepseek-flash", () => {
+  it("[SH-108 AC-4] sh-spec-critic работает на gpt-6.2-sol", () => {
     const { meta } = agentFile();
-    expect(meta.model).toBe("deepseek-flash");
+    expect(meta.model).toBe("gpt-6.2-sol");
   });
 
   it("[SH-090 AC-1] effort и maxTurns те же, что у sh-verifier", () => {

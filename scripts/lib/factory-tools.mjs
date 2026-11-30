@@ -184,27 +184,25 @@ export function rightsAllowed(rights = []) {
 }
 
 // SH-107: роли фабрики и их модели/уровни/режим прав (docs/process.md §7.1, ADR 0011).
-// sh-worker берёт модель и уровень из полей задачи «Модель» (pro → deepseek-v4-pro + high, flash → deepseek-flash):
+// sh-worker берёт модель и уровень из полей задачи «Модель» (pro → gpt-6.2-astra + high, flash → gpt-6.2-sol):
 // вызов агента передаёт их явно через opts.
 const ROLE_CONFIG = {
-  "sh-reviewer": { model: "deepseek-v4-pro", effort: "max", readOnly: true },
-  "sh-verifier": { model: "deepseek-flash", readOnly: true },
-  "sh-retro": { model: "deepseek-flash", readOnly: true },
+  "sh-reviewer": { model: "gpt-6.2-astra", effort: "max", readOnly: true },
+  "sh-verifier": { model: "gpt-6.2-sol", readOnly: true },
+  "sh-retro": { model: "gpt-6.2-sol", readOnly: true },
   // SH-108: красные тесты пишет sh-red-tests на flash; ему нужна запись (workspace-write).
-  "sh-red-tests": { model: "deepseek-flash", readOnly: false },
+  "sh-red-tests": { model: "gpt-6.2-sol", readOnly: false },
   "sh-worker": { readOnly: false },
 };
 
-// Логическая спецификация запуска агента через `dsh headless`. Модель и уровень кладутся в args как
-// логические `--model <model>` и `--effort <effort>`: их разбирают тесты и функция запуска, которая
-// материализует их в `--patch`-файл. prompt по умолчанию — имя роли.
+// Настройки роли для запуска через Codex. Аргументы процесса собирает фабрика.
 export function agentInvocation(role, opts = {}) {
   const config = ROLE_CONFIG[role];
   if (!config) throw new Error(`неизвестная роль: ${role}`);
   const model = opts.model ?? config.model;
   const effort = opts.effort ?? config.effort;
   const args = [
-    "headless",
+    "exec",
     "--json",
     "--session-id",
     opts.sessionId ?? "",
@@ -213,14 +211,8 @@ export function agentInvocation(role, opts = {}) {
   ];
   if (model) args.push("--model", model);
   if (effort) args.push("--effort", effort);
-  return { command: "dsh", args, prompt: opts.prompt ?? role };
+  return { command: "codex", args, prompt: opts.prompt ?? role };
 }
-
-// SH-107: цены моделей в юанях за 1 млн токенов (вход и выход). Значения предварительные.
-export const MODEL_PRICE_CNY_PER_MTOK = {
-  "deepseek-v4-pro": { input: 4, output: 16 },
-  "deepseek-flash": { input: 0.5, output: 2 },
-};
 
 // Правило-имя инструмента (`Grep`) подходит, если `command` равна имени. Правило `Bash(<префикс>:*)` подходит,
 // если команда начинается с префикса, а дальше идёт конец строки или пробел: `Bash(ls:*)` — к `ls -la`, не к `lsof`.

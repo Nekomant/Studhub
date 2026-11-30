@@ -323,8 +323,8 @@ describe("[SH-108 AC-7] порог 15 критериев", () => {
 });
 
 describe("[SH-108 AC-8] поле «Механизм»", () => {
-  it("[SH-108 AC-8] известное значение dsh headless: OK", () => {
-    const result = run(setup({ id: "SH-951", mechanism: "dsh headless" }), "SH-951");
+  it("[SH-108 AC-8] известное значение codex exec: OK", () => {
+    const result = run(setup({ id: "SH-951", mechanism: "codex exec" }), "SH-951");
     expect(result.status).toBe(0);
     expect(result.output).toContain("SH-951: OK");
   });

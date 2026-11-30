@@ -2,7 +2,7 @@
 name: sh-red-tests
 description: "Исполнитель красных тестов одной задачи Studhub SH-NNN. Запускается фабрикой командой factory ready после подготовки ветки и worktree. Пишет только красные тесты по критериям приёмки с метками [SH-NNN AC-n] и коммитит их отдельным коммитом; реализацию не пишет."
 tools: Read, Edit, Write, Bash, Grep, Glob
-model: deepseek-flash
+model: gpt-6.2-sol
 maxTurns: 60
 color: lime
 ---

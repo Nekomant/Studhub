@@ -8,6 +8,8 @@ export function normalizeLevel(level: string): string | null;
 export function levelNeedsLabel(level: string): boolean;
 export const KNOWN_MODELS: string[];
 export const DEFAULT_MODEL: string;
+export const KNOWN_MECHANISMS: string[];
+export const DEFAULT_MECHANISM: string;
 export function parseTask(text: string): {
   id: string;
   title: string;
@@ -18,6 +20,7 @@ export function parseTask(text: string): {
   rights: string[];
   affects: string[];
   model: string;
+  mechanism: string;
   description: string;
   criteria: { index: number; text: string }[];
   plan: Map<number, string[]> | null;

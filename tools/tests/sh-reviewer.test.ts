@@ -3,7 +3,7 @@ import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import YAML from "yaml";
 
-// Тесты SH-107 AC-28: агент sh-reviewer (deepseek-v4-pro уровня max, только чтение,
+// Тесты SH-107 AC-28: агент sh-reviewer (gpt-6.2-astra уровня max, только чтение,
 // скилл sh-code-rules, формат ответа: вердикт первой строкой и записи трёх типов).
 
 const repoRoot = resolve(import.meta.dirname, "../..");
@@ -25,14 +25,13 @@ describe("[SH-107 AC-28] агент sh-reviewer", () => {
     expect(existsSync(join(repoRoot, AGENT))).toBe(true);
   });
 
-  it("[SH-107 AC-28] frontmatter: name, модель deepseek-v4-pro уровня max, skills [sh-code-rules]", () => {
+  it("[SH-107 AC-28] frontmatter: name, модель gpt-6.2-astra уровня max, skills [sh-code-rules]", () => {
     const file = agentFile();
     expect(file).not.toBeNull();
     if (!file) return;
     expect(file.meta.name).toBe("sh-reviewer");
     const model = String(file.meta.model ?? "").toLowerCase();
-    expect(model).toContain("deepseek");
-    expect(model).toMatch(/pro|max/);
+    expect(model).toBe("gpt-6.2-astra");
     // уровень max должен быть зафиксирован в frontmatter (поле модели или уровня).
     expect(JSON.stringify(file.meta).toLowerCase()).toContain("max");
     const skills = Array.isArray(file.meta.skills) ? file.meta.skills : [file.meta.skills];

@@ -110,11 +110,11 @@ describe("[SH-107 AC-33] скилл /ready: фабрика-оркестрато�
     expect(text).toContain("factory status");
   });
 
-  it("[SH-107 AC-33] SKILL.md открывает подсессию start_session и архивирует её после слияния", () => {
+  it("[SH-107 AC-33] SKILL.md поручает фабрике запуск воркера Codex и передаёт ответ владельца", () => {
     const text = skillText();
-    expect(text).toContain("start_session");
-    expect(text).toMatch(/подсесси/);
-    expect(text).toMatch(/архив/);
+    expect(text).toContain("Codex");
+    expect(text).toContain("Фабрика уже запустила воркера");
+    expect(text).toContain("factory answer");
   });
 
   it("[SH-107 AC-33] SKILL.md показывает фразы этапа", () => {
