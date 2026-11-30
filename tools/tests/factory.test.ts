@@ -3143,8 +3143,10 @@ describe("factory: ready запускает sh-red-tests (SH-108)", () => {
     const { code } = runFactory(s, s.work, ["ready", "SH-901"]);
     expect(code).toBe(0);
     const worker = codexCalls(s).find(({ args }) => args.at(-1)?.includes("Роль: sh-worker"));
+    expect(worker?.args).toContain("exec");
     expect(worker?.args).toContain("gpt-6.2-sol");
     expect(worker?.args).toContain('service_tier="priority"');
+    expect(worker?.headAtLaunch).toBe("test(tools): SH-901 тесты по критериям приёмки");
     const red = codexCalls(s).filter((c) => c.args.some((a) => a.includes("sh-red-tests")));
     expect(red).toHaveLength(1);
     const args = red[0]!.args;
@@ -3161,14 +3163,12 @@ describe("factory: ready запускает sh-red-tests (SH-108)", () => {
     ]);
   });
 
-  it("[SH-108 AC-1] pro запускает Astra после коммита красных тестов", () => {
+  it("[SH-108 AC-1] pro выбирает Astra для воркера", () => {
     const s = makeRepo([{ id: "SH-901", title: TITLE_FABRIKA, model: "pro" }]);
     const { code } = runFactory(s, s.work, ["ready", "SH-901", "--foreground"]);
     expect(code).toBe(0);
     const worker = codexCalls(s).find((call) => call.role === "sh-worker");
-    expect(worker?.args).toContain("exec");
     expect(worker?.args).toContain("gpt-6.2-astra");
-    expect(worker?.headAtLaunch).toBe("test(tools): SH-901 тесты по критериям приёмки");
   });
 
   it("[SH-108 AC-1] фабрика коммитит результат обеих ролей без доступа агентов к Git", () => {
