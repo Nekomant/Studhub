@@ -158,8 +158,10 @@ if (red && env.FAKE_CODEX_RED_GATE) {
   while (!fs.existsSync(env.FAKE_CODEX_RED_GATE) && Date.now() < deadline)
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
 }
-const headAtLaunch = role === "sh-worker" ? require("node:child_process").execFileSync("git", ["log", "-1", "--format=%s"], { encoding: "utf8" }).trim() : "";
-fs.appendFileSync(env.FAKE_LOG + ".codex", JSON.stringify({ args, cwd: process.cwd(), env, role, headAtLaunch }) + "\\n");
+const childProcess = require("node:child_process");
+const headAtLaunch = role === "sh-worker" ? childProcess.execFileSync("git", ["log", "-1", "--format=%s"], { encoding: "utf8" }).trim() : "";
+const branchAtLaunch = red ? childProcess.execFileSync("git", ["branch", "--show-current"], { encoding: "utf8" }).trim() : "";
+fs.appendFileSync(env.FAKE_LOG + ".codex", JSON.stringify({ args, cwd: process.cwd(), env, role, headAtLaunch, branchAtLaunch }) + "\\n");
 if (!red && env.FAKE_CODEX_SLEEP) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(env.FAKE_CODEX_SLEEP));
 const id = /SH-\\d+/.exec(prompt.split("\\n").at(-1))?.[0] ?? /SH-\\d+/.exec(prompt)?.[0] ?? "SH-0";
 if (red && !env.FAKE_CODEX_SKIP_RED_COMMIT) {
@@ -379,7 +381,14 @@ const claudeCalls = (scenario: Scenario): ClaudeCall[] =>
     .filter(Boolean)
     .map((line) => JSON.parse(line));
 
-type CodexCall = { args: string[]; cwd: string; env: Record<string, string>; headAtLaunch?: string; role?: string };
+type CodexCall = {
+  args: string[];
+  cwd: string;
+  env: Record<string, string>;
+  headAtLaunch?: string;
+  branchAtLaunch?: string;
+  role?: string;
+};
 
 // Вызовы заглушки codex с начала последнего runFactory (SH-107).
 const codexCalls = (scenario: Scenario): CodexCall[] =>
@@ -3140,6 +3149,8 @@ describe("factory: ready запускает sh-red-tests (SH-108)", () => {
     expect(red).toHaveLength(1);
     const args = red[0]!.args;
     expect(args).toContain("gpt-6.2-sol");
+    expect(args).toContain('service_tier="priority"');
+    expect(red[0]?.branchAtLaunch).toBe(BRANCH_901);
     expect(args).toContain('sandbox_mode="workspace-write"');
     const prompt = args[args.length - 1];
     expect(prompt).toContain("SH-901");

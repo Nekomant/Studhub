@@ -44,6 +44,9 @@ describe("[SH-108 AC-6] скилл /merge", () => {
     const text = skillText();
     const steps = text.slice(text.indexOf("## Порядок"), text.indexOf("## Запреты"));
     expect(steps.indexOf("gh pr checks")).toBeGreaterThanOrEqual(0);
+    const ciStep = steps.slice(steps.indexOf("2. "), steps.indexOf("3. "));
+    expect(ciStep).toMatch(/только после успешных проверок/);
+    expect(ciStep).toMatch(/проверки упали, сообщи причину/);
     expect(steps.indexOf("pnpm factory merge")).toBeGreaterThan(steps.indexOf("gh pr checks"));
     expect(steps.indexOf("gh pr view")).toBeGreaterThan(steps.indexOf("pnpm factory merge"));
     expect(steps.indexOf("Ответь одной строкой")).toBeGreaterThan(steps.indexOf("gh pr view"));

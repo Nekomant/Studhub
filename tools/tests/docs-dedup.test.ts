@@ -262,9 +262,16 @@ describe("[SH-108 AC-3] красные тесты пишет sh-red-tests, а н
   const worker = read(".claude/agents/sh-worker.md");
   const s7 = section(read("docs/process.md"), "## 7.", "## 8.");
   const s71 = section(read("docs/process.md"), "### 7.1", "## 8.");
+  const step4 = s7.slice(s7.indexOf("4. **Красные тесты и реализация."), s7.indexOf("5. **Проверки и ревью"));
 
   it("[SH-108 AC-3] §7 и sh-worker называют sh-red-tests", () => {
-    expect(s7).toContain("sh-red-tests");
+    expect(step4).toContain("`sh-red-tests`");
+    expect(step4.indexOf("Агент пишет красные тесты")).toBeLessThan(
+      step4.indexOf("Фабрика проверяет список файлов и создаёт коммит"),
+    );
+    expect(step4.indexOf("Фабрика проверяет список файлов и создаёт коммит")).toBeLessThan(
+      step4.indexOf("После этого воркер"),
+    );
     expect(worker).toContain("sh-red-tests");
   });
 
