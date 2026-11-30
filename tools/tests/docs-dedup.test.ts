@@ -265,6 +265,9 @@ describe("[SH-108 AC-3] красные тесты пишет sh-red-tests, а н
   const step4 = s7.slice(s7.indexOf("4. **Красные тесты и реализация."), s7.indexOf("5. **Проверки и ревью"));
 
   it("[SH-108 AC-3] §7 и sh-worker называют sh-red-tests", () => {
+    expect(step4).toContain("Агент пишет красные тесты");
+    expect(step4).toContain("Фабрика проверяет список файлов и создаёт коммит");
+    expect(step4).toContain("После этого воркер");
     expect(step4).toContain("`sh-red-tests`");
     expect(step4.indexOf("Агент пишет красные тесты")).toBeLessThan(
       step4.indexOf("Фабрика проверяет список файлов и создаёт коммит"),

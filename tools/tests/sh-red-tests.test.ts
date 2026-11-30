@@ -41,7 +41,7 @@ describe("[SH-108 AC-2] агент sh-red-tests", () => {
     const file = agentFile();
     expect(file).not.toBeNull();
     if (!file) return;
-    expect(file.body).toContain("[SH-NNN AC-n]");
+    expect(file.body).toMatch(/Каждый тест начинается с метки `\[SH-NNN AC-n\]`/);
     expect(file.body).toMatch(/красн/);
     expect(file.body).toMatch(/коммит|commit/);
   });

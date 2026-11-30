@@ -312,6 +312,12 @@ describe("[SH-092 AC-4] число критериев не проверяетс�
 });
 
 describe("[SH-108 AC-7] порог 15 критериев", () => {
+  it("[SH-108 AC-7] 15 критериев не вызывают предупреждение", () => {
+    const fifteen = Array.from({ length: 15 }, (_, i) => `критерий ${i + 1}`);
+    const result = run(setup({ id: "SH-949", criteria: fifteen, plan: [["1–15", "Юнит"]] }), "SH-949");
+    expect(result.status).toBe(0);
+    expect(result.output).not.toContain("ПРЕДУПРЕЖДЕНИЕ");
+  });
   it("[SH-108 AC-7] 16 критериев с полным планом: предупреждение, код 0", () => {
     const sixteen = Array.from({ length: 16 }, (_, i) => `критерий ${i + 1}`);
     const result = run(setup({ id: "SH-950", criteria: sixteen, plan: [["1–16", "Юнит"]] }), "SH-950");
