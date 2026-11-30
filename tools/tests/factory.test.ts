@@ -3235,6 +3235,20 @@ describe("factory: ready запускает sh-red-tests (SH-108)", () => {
     expect(git(worktree, "rev-parse", "HEAD")).toBe(git(worktree, "rev-parse", "origin/main"));
   });
 
+  it("[SH-108 AC-1] существующий красный коммит требует метки всех автоматических критериев", () => {
+    const s = makeRepo([{ id: "SH-901", title: TITLE_FABRIKA }]);
+    const { worktree } = prepared(s, "SH-901", TITLE_FABRIKA, BRANCH_901, ", red_tests_pending: true");
+    commitFiles(
+      worktree,
+      { "tools/tests/generated.test.ts": "it('[SH-901 AC-1] red', () => { throw new Error('red') });" },
+      "test: неполный красный коммит",
+    );
+    const { code, out } = runFactory(s, s.work, ["run", "SH-901", "--foreground"]);
+    expect(out).toContain("[SH-901 AC-2]");
+    expect(code).toBe(1);
+    expect(codexCalls(s)).toHaveLength(0);
+  });
+
   it("[SH-108 AC-1] ready останавливается без красного коммита, continue повторяет этап", () => {
     const s = makeRepo([{ id: "SH-901", title: TITLE_FABRIKA }]);
     const failed = runFactory(s, s.work, ["ready", "SH-901", "--foreground"], {
