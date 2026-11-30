@@ -46,6 +46,8 @@ describe("[SH-108 AC-6] скилл /merge", () => {
     expect(steps.indexOf("gh pr checks")).toBeGreaterThanOrEqual(0);
     const approvalStep = steps.slice(steps.indexOf("1. "), steps.indexOf("2. "));
     expect(approvalStep).toMatch(/Прими только прямое добро владельца/);
+    expect(approvalStep).toMatch(/«слить»/);
+    expect(approvalStep).toMatch(/«влить»/);
     const ciStep = steps.slice(steps.indexOf("2. "), steps.indexOf("3. "));
     expect(ciStep).toMatch(/только после успешных проверок/);
     expect(ciStep).toMatch(/проверки упали, сообщи причину/);
