@@ -388,6 +388,7 @@ type CodexCall = {
   env: Record<string, string>;
   headAtLaunch?: string;
   branchAtLaunch?: string;
+  testsAtLaunch?: string;
   role?: string;
 };
 
