@@ -27,7 +27,7 @@ import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { parseTask } from "./lib/backlog-task.mjs";
+import { levelNeedsLabel, parseTask, readTasks } from "./lib/backlog-task.mjs";
 import {
   createTask,
   logLine,
@@ -323,7 +323,15 @@ function runCodexAgent(id, invocation, { worktree, env, role, resumeSession }) {
   if (fast) args.push("-c", 'service_tier="priority"');
   args.push("-c", `sandbox_mode="${sandbox}"`);
   if (sandbox === "workspace-write") {
-    args.push("-c", `sandbox_workspace_write.writable_roots=[${JSON.stringify(resolveGitDir(worktree))}]`);
+    const gitDir = resolveGitDir(worktree);
+    const commonDir = oneLine(
+      tryGit(["-C", worktree, "rev-parse", "--path-format=absolute", "--git-common-dir"]).stdout,
+    );
+    const roots = [gitDir];
+    if (commonDir && commonDir !== gitDir) {
+      for (const subdir of ["objects", "refs/heads", "logs/refs/heads"]) roots.push(join(commonDir, subdir));
+    }
+    args.push("-c", `sandbox_workspace_write.writable_roots=${JSON.stringify(roots)}`);
   }
   if (role !== "sh-worker") args.push("--ephemeral");
   if (resumeSession) args.push(resumeSession);
@@ -331,8 +339,13 @@ function runCodexAgent(id, invocation, { worktree, env, role, resumeSession }) {
     /^---\r?\n[\s\S]*?\r?\n---\r?\n/,
     "",
   );
+  const backgroundContract =
+    role === "sh-worker"
+      ? `\n\nДля фонового запуска действуют другие правила завершения. Не вызывай factory next.
+После реализации и проверок верни первой строкой «ГОТОВО ${id}». Если нужен ответ владельца, верни «СТОП ${id}: <вопрос>».`
+      : "";
   args.push(
-    "Следуй инструкциям роли ниже. Тебя запустила фабрика через Codex.\n\n" + instructions + "\n\n" + invocation.prompt,
+    `Следуй инструкциям роли ниже. Тебя запустила фабрика через Codex.\n\n${instructions}${backgroundContract}\n\n${invocation.prompt}`,
   );
   logLine(id, `codex exec: ${role}, ${model}, ${effort}`);
   const result = spawnSync("codex", args, {
@@ -546,7 +559,10 @@ function claimWorker(id, mode) {
         `${id} не запущена: живой фоновый процесс у ${live.length} задач (${live.join(", ")}), максимум ${MAX_LIVE}`,
       );
     const fresh = mode.kind === "start" || (mode.kind === "continue" && !current.session_ready);
+    const codex = current.mechanism === "codex exec" || process.env.FACTORY_CODEX_TASK === id;
+    const redTestsPending = current.red_tests_pending ?? (codex && mode.kind === "start");
     return {
+      ...(codex ? { mechanism: "codex exec", red_tests_pending: redTestsPending } : {}),
       pid: process.pid,
       pid_started_at: startedAt,
       session_id: fresh ? randomUUID() : current.session_id,
@@ -568,8 +584,10 @@ function runWorker(id, primaryFolder, mode = { kind: "start" }) {
     return false;
   }
   try {
-    const resume = mode.kind === "answer" || (mode.kind === "continue" && record.session_ready);
-    const invocation = workerInvocation(record, mode, resume);
+    const redTestsPending = record.red_tests_pending === true;
+    if (redTestsPending && !prepareBackgroundRedTests(record, primaryFolder)) return false;
+    const resume = !redTestsPending && (mode.kind === "answer" || (mode.kind === "continue" && record.session_ready));
+    const invocation = workerInvocation(record, redTestsPending ? { kind: "start" } : mode, resume);
     const result = runHeadless(id, invocation, {
       worktree: record.worktree,
       primaryFolder,
@@ -760,7 +778,8 @@ function prepare(task, primaryFolder) {
       worktree,
       model: task.model,
       rights: task.rights,
-      mechanism: task.mechanism,
+      mechanism: process.env.FACTORY_CODEX_TASK === id ? "codex exec" : task.mechanism,
+      red_tests_pending: task.mechanism === "codex exec" || process.env.FACTORY_CODEX_TASK === id,
       reason: "ветка и worktree готовы",
     });
   } catch (error) {
@@ -855,6 +874,40 @@ function runRedTests(record, task, primaryFolder) {
   return reply;
 }
 
+function prepareBackgroundRedTests(
+  record,
+  primaryFolder,
+  task = readTasks(record.worktree).find(({ id }) => id === record.id),
+) {
+  const id = record.id;
+  const fail = (reason) => {
+    const message = `sh-red-tests: ${reason}`;
+    setStage(id, "ошибка", message);
+    process.stderr.write(`${message}\n`);
+    process.exitCode = 1;
+    return false;
+  };
+  if (!task) return fail(`нет карточки ${id} в worktree`);
+  if ([...(task.plan?.values() ?? [])].some((levels) => levels.some(levelNeedsLabel))) {
+    const redCommit = () => {
+      const base = tryGit(["-C", record.worktree, "merge-base", TARGET, "HEAD"]);
+      if (!base.ok) return false;
+      const first = tryGit(["-C", record.worktree, "rev-list", "--reverse", `${oneLine(base.stdout)}..HEAD`]);
+      const hash = oneLine(first.stdout);
+      if (!first.ok || !hash) return false;
+      const files = tryGit(["-C", record.worktree, "diff-tree", "--no-commit-id", "--name-only", "-r", hash]);
+      return files.ok && files.stdout.trim() !== "" && files.stdout.trim().split("\n").every(isTestFile);
+    };
+    if (!redCommit()) {
+      const reply = runRedTests(record, task, primaryFolder);
+      if (!reply.ok) return fail(reply.reason);
+      if (!redCommit()) return fail("агент не оставил отдельный коммит с тестами");
+    }
+  }
+  updateTask(id, { red_tests_pending: false });
+  return true;
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // factory ready: выбор и проверка задачи, актуальность по «Затрагивает», подготовка и бриф.
 
@@ -886,6 +939,10 @@ async function readyCommand(task, primaryFolder) {
   const record = prepare(task, primaryFolder);
   if (record) {
     writeWorktreeSettings(record.worktree, task);
+    if (record.red_tests_pending) {
+      if (prepareBackgroundRedTests(record, primaryFolder, task)) printBrief(task, record);
+      return;
+    }
     const redTests = runRedTests(record, task, primaryFolder);
     if (!redTests.ok) {
       const reason = `sh-red-tests: ${redTests.reason}`;
