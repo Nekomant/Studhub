@@ -161,7 +161,8 @@ if (red && env.FAKE_CODEX_RED_GATE) {
 const childProcess = require("node:child_process");
 const headAtLaunch = role === "sh-worker" ? childProcess.execFileSync("git", ["log", "-1", "--format=%s"], { encoding: "utf8" }).trim() : "";
 const branchAtLaunch = red ? childProcess.execFileSync("git", ["branch", "--show-current"], { encoding: "utf8" }).trim() : "";
-fs.appendFileSync(env.FAKE_LOG + ".codex", JSON.stringify({ args, cwd: process.cwd(), env, role, headAtLaunch, branchAtLaunch }) + "\\n");
+const testsAtLaunch = role === "sh-worker" ? childProcess.spawnSync("git", ["show", "HEAD:tools/tests/generated.test.ts"], { encoding: "utf8" }).stdout : "";
+fs.appendFileSync(env.FAKE_LOG + ".codex", JSON.stringify({ args, cwd: process.cwd(), env, role, headAtLaunch, branchAtLaunch, testsAtLaunch }) + "\\n");
 if (!red && env.FAKE_CODEX_SLEEP) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(env.FAKE_CODEX_SLEEP));
 const id = /SH-\\d+/.exec(prompt.split("\\n").at(-1))?.[0] ?? /SH-\\d+/.exec(prompt)?.[0] ?? "SH-0";
 if (red && !env.FAKE_CODEX_SKIP_RED_COMMIT) {
@@ -3147,6 +3148,8 @@ describe("factory: ready запускает sh-red-tests (SH-108)", () => {
     expect(worker?.args).toContain("gpt-6.2-sol");
     expect(worker?.args).toContain('service_tier="priority"');
     expect(worker?.headAtLaunch).toBe("test(tools): SH-901 тесты по критериям приёмки");
+    expect(worker?.testsAtLaunch).toContain("[SH-901 AC-1] red test");
+    expect(worker?.testsAtLaunch).toContain("[SH-901 AC-2] red test");
     const red = codexCalls(s).filter((c) => c.args.some((a) => a.includes("sh-red-tests")));
     expect(red).toHaveLength(1);
     const args = red[0]!.args;
