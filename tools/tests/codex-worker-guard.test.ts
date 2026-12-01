@@ -1,14 +1,45 @@
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { resolve } from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 const guard = resolve(import.meta.dirname, "../../scripts/hooks/codex-worker-guard.mjs");
+
+const stateModule = new URL("../../scripts/lib/factory-state.mjs", import.meta.url).href;
+const taskId = "SH-901";
+let worktree: string;
+
+beforeAll(() => {
+  worktree = realpathSync(mkdtempSync(resolve(tmpdir(), "studhub-worker-guard-")));
+  execFileSync("git", ["init", "-q"], { cwd: worktree });
+  execFileSync(
+    process.execPath,
+    [
+      "--input-type=module",
+      "-e",
+      `import { createTask } from ${JSON.stringify(stateModule)}; createTask(process.argv[1], { agent_baseline: { excluded: [] } });`,
+      taskId,
+    ],
+    { cwd: worktree },
+  );
+});
+
+afterAll(() => {
+  if (worktree) rmSync(worktree, { recursive: true, force: true });
+});
 
 function decision(tool_name: string, tool_input: Record<string, string>, role = "sh-worker") {
   const result = spawnSync(process.execPath, [guard], {
     input: JSON.stringify({ tool_name, tool_input }),
     encoding: "utf8",
-    env: { ...process.env, STUDHUB_FACTORY_ROLE: role },
+    cwd: worktree,
+    env: {
+      ...process.env,
+      STUDHUB_FACTORY_ROLE: role,
+      STUDHUB_FACTORY_WORKTREE: worktree,
+      STUDHUB_FACTORY_TASK_ID: taskId,
+    },
   });
   expect(result.status).toBe(0);
   return result.stdout ? JSON.parse(result.stdout).hookSpecificOutput?.permissionDecision : "allow";
