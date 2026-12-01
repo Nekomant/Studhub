@@ -76,6 +76,7 @@ if (shell) {
           name.startsWith("../") ||
           isAbsolute(name) ||
           /^(?:backlog|\.git|\.codex|scripts\/hooks)(?:\/|$)/i.test(name) ||
+          /(?:^|\/)(?:\.env(?:\..*)?|id_rsa[^/]*|[^/]*\.pem)$/i.test(name) ||
           name === "scripts/lib/factory-tools.mjs"
         )
           deny("Путь находится вне разрешённой области задачи");

@@ -183,6 +183,9 @@ const text = red ? "готово" : (env.FAKE_CODEX_RESULT ?? (role === "sh-work
 const sessionId = args.includes("resume") ? args.at(-2) : require("node:crypto").randomUUID();
 const events = [
   {type: "thread.started", thread_id: sessionId},
+  ...((red && !env.FAKE_CODEX_SKIP_RED_COMMIT) || (role === "sh-worker" && env.FAKE_CODEX_WRITE_IMPLEMENTATION)
+    ? [{type: "item.completed", item: {type: "file_change", status: "completed", changes: [{path: red ? "tools/tests/generated.test.ts" : "implementation.ts", kind: "add"}]}}]
+    : []),
   {type: "item.completed", item: {type: "agent_message", text}},
   {type: "turn.completed", usage: {
     input_tokens: Number(env.FAKE_CODEX_INPUT ?? 0),
@@ -3159,7 +3162,7 @@ describe("factory: ready запускает sh-red-tests (SH-108)", () => {
     expect(worker?.headAtLaunch).toBe("test(tools): SH-901 тесты по критериям приёмки");
     expect(worker?.testsAtLaunch).toContain("[SH-901 AC-1] red test");
     expect(worker?.testsAtLaunch).toContain("[SH-901 AC-2] red test");
-    const red = codexCalls(s).filter((c) => c.args.some((a) => a.includes("sh-red-tests")));
+    const red = codexCalls(s).filter((c) => c.role === "sh-red-tests");
     expect(red).toHaveLength(1);
     const args = red[0]!.args;
     expect(args).toContain("gpt-6.2-sol");
@@ -3460,7 +3463,7 @@ describe("factory: next — проверки DoD (SH-107)", () => {
     commitFiles(worktree, { "tests/a.test.ts": "it('x', () => { expect(1).toBe(1) })" }, "правка теста");
     const { out } = runFactory(s, s.work, ["next", "SH-901"]);
     expect(out.trim().split("\n")[0]).toBe("доработать");
-    const verifier = codexCalls(s).find((c) => c.args.some((a) => a.includes("sh-verifier")));
+    const verifier = codexCalls(s).find((c) => c.role === "sh-verifier");
     expect(verifier).toBeDefined();
     expect(reviewerCall(s)).toBeUndefined();
     runFactory(s, s.work, ["next", "SH-901"], { env: { FAKE_CODEX_RESULT: "ПРАВКИ ТЕСТОВ ПОДТВЕРЖДЕНЫ" } });
@@ -3501,6 +3504,7 @@ describe("factory: next — ревьюер (SH-107)", () => {
     taskInWork(s);
     const { out, calls } = runFactory(s, s.work, ["next", "SH-901"], { env: { FAKE_CODEX_RESULT: "чисто" } });
     expect(calls).toContain("gh pr create");
+    expect(calls).toContain("--title SH-901: ");
     expect(readTasks(s)["SH-901"]?.pr_url).toBeTruthy();
     expect(out).toContain("PR");
   });
@@ -3612,6 +3616,7 @@ describe("factory: merge (SH-107)", () => {
     expect(code).toBe(0);
     expect(calls).toMatch(/gh pr merge/);
     expect(calls).toContain("--squash");
+    expect(calls).toContain("--subject SH-901: ");
   });
 
   it("[SH-107 AC-26] после слияния удаляет ветку и worktree и подтягивает main в основной папке", () => {
@@ -3654,9 +3659,7 @@ describe("factory: merge (SH-107)", () => {
     taskInWork(s, { prUrl: "https://github.com/x/y/pull/1" });
     const entry = "## SH-901\n- Причина: неоднозначный критерий\n- Предложение: уточнить критерий";
     const { out } = runFactory(s, s.work, ["merge", "SH-901"], { env: { FAKE_CODEX_RESULT: entry } });
-    const retro = codexCalls(s).find(
-      (c) => c.args.includes("gpt-6.2-sol") && c.args.some((a) => a.includes("sh-retro")),
-    );
+    const retro = codexCalls(s).find((c) => c.args.includes("gpt-6.2-sol") && c.role === "sh-retro");
     expect(retro).toBeDefined();
     expect(retro!.args).toContain("exec");
     expect(retro!.args).toContain('sandbox_mode="read-only"');

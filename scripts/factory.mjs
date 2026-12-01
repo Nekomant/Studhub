@@ -25,7 +25,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
@@ -41,6 +41,7 @@ import {
   setStage,
   stateDir,
   updateTask,
+  withTaskRunLock,
 } from "./lib/factory-state.mjs";
 import {
   agentInvocation,
@@ -316,11 +317,10 @@ function runAgent(id, invocation, { worktree, primaryFolder, role, resumeSession
   if (sandbox === "workspace-write") args.push("-c", "sandbox_workspace_write.writable_roots=[]");
   if (role !== "sh-worker") args.push("--ephemeral");
   if (resumeSession) args.push(resumeSession);
-  const localRole = join(worktree, ".claude", "agents", `${role}.md`);
-  const instructions = readFileSync(
-    existsSync(localRole) ? localRole : new URL(`../.claude/agents/${role}.md`, import.meta.url),
-    "utf8",
-  ).replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/, "");
+  const instructions = readFileSync(new URL(`../.claude/agents/${role}.md`, import.meta.url), "utf8").replace(
+    /^---\r?\n[\s\S]*?\r?\n---\r?\n/,
+    "",
+  );
   args.push(
     `Следуй инструкциям роли ниже. Тебя запустила фабрика через Codex. Роль: ${role}.\n\n${instructions}\n\n${invocation.prompt}`,
   );
@@ -333,6 +333,7 @@ function runAgent(id, invocation, { worktree, primaryFolder, role, resumeSession
     timeout: workerTimeoutMs(),
     stdio: ["ignore", "pipe", "pipe"],
   });
+  const files = new Set();
   let message;
   let usage;
   let sessionId = resumeSession;
@@ -341,6 +342,11 @@ function runAgent(id, invocation, { worktree, primaryFolder, role, resumeSession
     if (!line.startsWith("{")) continue;
     try {
       const event = JSON.parse(line);
+      if (event.type === "item.completed" && event.item?.type === "file_change" && event.item.status !== "failed") {
+        for (const change of event.item.changes ?? []) {
+          if (typeof change.path === "string") files.add(relative(worktree, resolve(worktree, change.path)));
+        }
+      }
       if (event.type === "thread.started") sessionId = event.thread_id;
       if (event.type === "item.completed" && event.item?.type === "agent_message") message = event.item.text;
       if (event.type === "turn.completed" && event.usage) {
@@ -359,6 +365,7 @@ function runAgent(id, invocation, { worktree, primaryFolder, role, resumeSession
   const reply =
     usage && typeof message === "string" ? JSON.stringify({ result: message, usage, session_id: sessionId }) : "";
   return {
+    files: [...files],
     stdout: error ? (result.stdout ?? "") : reply,
     stderr: result.stderr ?? "",
     code: result.status,
@@ -511,6 +518,13 @@ function canResumeReview(record, kind) {
   );
 }
 
+function cardChangedSinceRed(record) {
+  const task = readTasks(record.worktree).find(({ id }) => id === record.id);
+  if (!task) return true;
+  return !tryGit(["-C", record.worktree, "diff", "--quiet", record.red_card_base || TARGET, "HEAD", "--", task.file])
+    .ok;
+}
+
 function claimWorker(id, mode) {
   const startedAt = processStartedAt(process.pid);
   const from = MODES[mode.kind].from;
@@ -527,7 +541,9 @@ function claimWorker(id, mode) {
       );
     const fresh = mode.kind === "start" || (mode.kind === "continue" && !current.session_ready);
     return {
-      red_tests_pending: current.red_tests_pending ?? !hasValidRedCommit(current),
+      red_tests_pending:
+        current.red_tests_pending === true ||
+        ((current.red_tests_pending == null || cardChangedSinceRed(current)) && !hasValidRedCommit(current)),
       pid: process.pid,
       worker_launch_pid: process.pid,
       pid_started_at: startedAt,
@@ -572,6 +588,10 @@ function hasValidRedCommit(record) {
 
 function redTestLabels(file, text, id, labels) {
   if (!/\.(test|spec)\.[cm]?[jt]sx?$/i.test(file)) return;
+  if (file.startsWith("tests/e2e/") && !/^tests\/e2e\/src\/.+\.spec\.ts$/.test(file)) return;
+  if (file.startsWith("tools/") && !/^tools\/tests\/.+\.test\.ts$/.test(file)) return;
+  if (file.startsWith("tests/api/") && !/^tests\/api\/src\/.+\.test\.ts$/.test(file)) return;
+  if (!/^(?:apps\/(?:api|web)|packages\/(?:client-core|ui-tokens)|tools|tests\/(?:api|e2e))\//.test(file)) return;
   const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
   const visit = (node, parentSkipped = false) => {
     let skipped = parentSkipped;
@@ -582,7 +602,7 @@ function redTestLabels(file, text, id, labels) {
       let suite = false;
       while (ts.isPropertyAccessExpression(callee)) {
         if (callee.name.text === "describe") suite = true;
-        if (["skip", "todo", "skipIf", "runIf"].includes(callee.name.text)) enabled = false;
+        if (["skip", "fixme", "todo", "skipIf", "runIf"].includes(callee.name.text)) enabled = false;
         callee = callee.expression;
       }
       const [name, body] = node.arguments;
@@ -617,7 +637,7 @@ function assertRedTestCoverage(task, files, contents) {
     throw new Error(`нет тестов с метками ${missing.map((index) => `[${task.id} AC-${index}]`).join(", ")}`);
 }
 
-export function commitAgentChanges(record, expectedHead, message, redTask, amend = false) {
+export function commitAgentChanges(record, expectedHead, message, redTask, amend = false, agentFiles) {
   if (taskHead(record) !== expectedHead) throw new Error("HEAD изменился во время работы агента");
   const args = ["-C", record.worktree, "--literal-pathspecs"];
   const git = (...command) => {
@@ -635,6 +655,11 @@ export function commitAgentChanges(record, expectedHead, message, redTask, amend
   ];
   if (files.some((file) => file.startsWith("backlog/")))
     throw new Error("агент изменил backlog/: изменения статусов и карточек делает только фабрика");
+  if (agentFiles) {
+    const unknown = files.filter((file) => !agentFiles.includes(file));
+    if (unknown.length)
+      throw new Error(`Codex не подтвердил правки файлов: ${unknown.join(", ")}. Черновики сохранены.`);
+  }
   if (redTask && files.length === 0) throw new Error("агент не оставил файлов тестов");
   if (redTask && files.some((file) => !isTestFile(file))) throw new Error("агент изменил файлы вне тестов");
   if (redTask) {
@@ -654,8 +679,9 @@ export function commitAgentChanges(record, expectedHead, message, redTask, amend
   if (files.length === 0) return;
   git("add", "-A", "--", ...files);
   try {
-    if (amend) git("commit", "--amend", "--no-edit");
-    else git("commit", "-m", message);
+    if (taskHead(record) !== expectedHead) throw new Error("HEAD изменился перед коммитом");
+    if (amend) git("commit", "--only", "--amend", "--no-edit", "--", ...files);
+    else git("commit", "--only", "-m", message, "--", ...files);
   } catch (error) {
     git("restore", "--staged", "--", ...files);
     throw error;
@@ -663,7 +689,7 @@ export function commitAgentChanges(record, expectedHead, message, redTask, amend
 }
 
 // Для продолжения принимаем только сохранённый черновик того же запуска.
-function workerDraft(record) {
+function workerDraft(record, testsOnly = false) {
   const git = (...args) => {
     const result = tryGit(["-C", record.worktree, ...args]);
     if (!result.ok) throw new Error(result.stderr || "не удалось прочитать изменения worktree");
@@ -678,6 +704,7 @@ function workerDraft(record) {
     const file = entry.slice(3);
     if (file.startsWith("backlog/") || ![" ", "?"].includes(entry[0]))
       throw new Error(`обнаружены изменения в backlog/ или индексе: ${file}`);
+    if (testsOnly && !isTestFile(file)) throw new Error(`посторонний файл во время подготовки тестов: ${file}`);
     const path = join(record.worktree, file);
     const stat = lstatSync(path, { throwIfNoEntry: false });
     hash.update(JSON.stringify([entry, stat?.mode]));
@@ -710,8 +737,10 @@ function runWorker(id, primaryFolder, mode = { kind: "start" }) {
   }
   try {
     const redTestsPending = record.red_tests_pending === true;
-    const draft = workerDraft(record);
-    if (draft && draft !== record.worker_draft) throw new Error("перед запуском воркера в worktree есть изменения");
+    const interruptedRed = redTestsPending && record.red_in_progress === taskHead(record);
+    const draft = workerDraft(record, interruptedRed);
+    if (draft && draft !== record.worker_draft && !interruptedRed)
+      throw new Error("перед запуском воркера в worktree есть изменения");
     if (redTestsPending && !prepareBackgroundRedTests(record, primaryFolder)) return false;
     const resume =
       record.codex_session_id &&
@@ -725,10 +754,11 @@ function runWorker(id, primaryFolder, mode = { kind: "start" }) {
       role: "sh-worker",
       resumeSession: resume ? record.codex_session_id : undefined,
     });
-    updateTask(id, { worker_draft: workerDraft(record) });
     if (result.sessionId) updateTask(id, { codex_session_id: result.sessionId, session_id: result.sessionId });
     const stdout = result.stdout;
     saveReply(id, "worker", stdout);
+    const files = [...new Set([...(draft && !redTestsPending ? (record.worker_files ?? []) : []), ...result.files])];
+    updateTask(id, { worker_draft: workerDraft(record), worker_files: files });
     const stderr = firstLine(result.stderr);
     if (stderr) logLine(id, `Codex stderr: ${stderr.slice(0, 200)}`);
     const reply = parseWorkerReply({
@@ -742,7 +772,8 @@ function runWorker(id, primaryFolder, mode = { kind: "start" }) {
     const final = timedOut
       ? { ...reply, stage: "ошибка", reason: `таймаут ${workerTimeoutMs() / 60_000} мин, Codex остановлен` }
       : reply;
-    if (final.stage === "готово") commitAgentChanges(record, head, `feat(task): ${id} реализация`);
+    if (final.stage === "готово")
+      commitAgentChanges(record, head, `feat(task): ${id} реализация`, undefined, false, files);
     applyWorkerReply(id, final);
     notify(id, final.stage, final.reason);
   } catch (error) {
@@ -1008,7 +1039,7 @@ function runRedTests(record, task, primaryFolder) {
   if (stderr) logLine(task.id, `Codex stderr: ${stderr.slice(0, 200)}`);
   const reply = parseAgentReply(result);
   addTokens(task.id, "red-tests", reply.usage);
-  return reply;
+  return { ...reply, files: result.files };
 }
 
 function prepareBackgroundRedTests(
@@ -1055,16 +1086,17 @@ function prepareBackgroundRedTests(
         if (amend && tryGit(["-C", record.worktree, "rev-list", "--count", `${TARGET}..HEAD`]).stdout.trim() !== "1")
           throw new Error("после неполного красного коммита уже есть реализация; исправь историю ветки");
         const head = taskHead(record);
+        updateTask(id, { red_in_progress: head });
         const reply = runRedTests(record, task, primaryFolder);
         updateTask(id, { worker_draft: workerDraft(record) });
         if (!reply.ok) return fail(reply.reason);
-        commitAgentChanges(record, head, `test(tools): ${id} тесты по критериям приёмки`, task, amend);
+        commitAgentChanges(record, head, `test(tools): ${id} тесты по критериям приёмки`, task, amend, reply.files);
       }
     } catch (error) {
       return fail(reasonOf(error));
     }
   }
-  updateTask(id, { red_tests_pending: false });
+  updateTask(id, { red_tests_pending: false, red_in_progress: null, red_card_base: taskHead(record) });
   return true;
 }
 
@@ -1114,7 +1146,8 @@ const DOD_CHECKS = [
   { name: "критерии", args: ["ac:check"] },
 ];
 
-function runDoDChecks(record) {
+function runDoDChecks(record, primaryFolder) {
+  const env = { ...process.env, ...readLocalEnv(primaryFolder), ...readLocalEnv(record.worktree) };
   const errors = [];
   let ok = true;
   const base = tryGit(["-C", record.worktree, "merge-base", TARGET, "HEAD"]);
@@ -1128,6 +1161,7 @@ function runDoDChecks(record) {
   for (const check of checks) {
     logLine(record.id, `pnpm ${check.args.join(" ")} (cwd ${record.worktree})`);
     const result = spawnSync("pnpm", check.args, {
+      env,
       cwd: record.worktree,
       encoding: "utf8",
       maxBuffer: REPLY_MAX_BUFFER,
@@ -1199,9 +1233,14 @@ function pushBranch(record, head) {
 }
 
 function createPr(record) {
-  const result = runLogged(record.id, "gh", ["pr", "create", "--head", record.branch, "--base", "main", "--fill"], {
-    cwd: record.worktree,
-  });
+  const result = runLogged(
+    record.id,
+    "gh",
+    ["pr", "create", "--head", record.branch, "--base", "main", "--fill", "--title", `${record.id}: ${record.title}`],
+    {
+      cwd: record.worktree,
+    },
+  );
   if (result.status !== 0 || !result.stdout?.trim())
     throw new Error(firstLine(result.stderr) || "не удалось открыть PR");
   return oneLine(result.stdout);
@@ -1233,6 +1272,14 @@ async function checkCi(record, prUrl) {
 function emitResult(action, stage, extraLines = []) {
   process.stdout.write(`${action}\n${stage}\n`);
   for (const line of extraLines) process.stdout.write(`${line}\n`);
+}
+
+async function withReviewLock(id, primaryFolder, run) {
+  if (!readState().tasks[id]) return run(id, primaryFolder);
+  const started = processStartedAt(process.pid);
+  if (!started) throw new Error("не удалось определить время запуска фабрики");
+  const owner = { pid: process.pid, pid_started_at: started };
+  return withTaskRunLock(id, owner, isAlive, () => run(id, primaryFolder));
 }
 
 async function nextCommand(id, primaryFolder) {
@@ -1268,7 +1315,7 @@ async function nextCommand(id, primaryFolder) {
       throw new Error("ветка или запуск проверки изменились после начала factory next");
   };
   assertCurrent();
-  const dod = runDoDChecks(record);
+  const dod = runDoDChecks(record, primaryFolder);
   if (!dod.ok) {
     emitResult("доработать", "проверки DoD", dod.errors);
     setStage(
@@ -1306,7 +1353,11 @@ async function nextCommand(id, primaryFolder) {
 
   const reviewer = agentInvocation("sh-reviewer", {
     sessionId: randomUUID(),
-    prompt: `sh-reviewer Проверь ${id}`,
+    prompt:
+      `sh-reviewer Проверь ${id}` +
+      (record.round && existsSync(join(worktree, "docs", `review-${id}.md`))
+        ? `. Это повторное ревью${record.reviewed_head ? ` после ${record.reviewed_head}` : ""}. Прочитай docs/review-${id}.md, проверь исправления, новые изменения и влияние на остальную ветку.`
+        : ""),
   });
   const reviewResult = runAgent(id, reviewer, {
     worktree,
@@ -1326,6 +1377,7 @@ async function nextCommand(id, primaryFolder) {
   if (verdict.verdict === "blocked") {
     const file = writeReviewFile(record, reply.result);
     updateTask(id, (task) => ({
+      reviewed_head: head,
       round: (task.round ?? 0) + 1,
       remarks_count: (task.remarks_count ?? 0) + verdict.count,
     }));
@@ -1521,19 +1573,23 @@ async function mergeCommand(id, primaryFolder) {
   gh("run", "watch", runId, "--exit-status");
   if (readState().tasks[id]?.merge_head !== head) throw new Error("началась новая проверка задачи");
   process.stdout.write(`gh pr merge ${record.pr_url} --squash --match-head-commit ${head}\n`);
-  gh("pr", "merge", record.pr_url, "--squash", "--match-head-commit", head);
+  gh("pr", "merge", record.pr_url, "--squash", "--match-head-commit", head, "--subject", `${id}: ${record.title}`);
   if (gh("pr", "view", record.pr_url, "--json", "state", "--jq", ".state") !== "MERGED")
     throw new Error("GitHub ещё не подтвердил слияние PR");
 
   // Уборка: worktree, ветка, основная папка на origin/main.
-  const review = join(worktree, "docs", `review-${id}.md`);
-  const last = reviewHistory(record).at(-1);
-  if (last && existsSync(review) && readFileSync(review, "utf8") === `${last}\n`) rmSync(review);
-  const removed = tryGit(["-C", primaryFolder, "worktree", "remove", worktree]);
-  if (removed.ok) tryGit(["-C", primaryFolder, "branch", "-D", "--quiet", record.branch]);
-  else process.stdout.write(`PR слит. Сохранены ветка и worktree: ${removed.stderr}\n`);
-  tryGit(["fetch", "origin", "--quiet"]);
-  tryGit(["merge", "--ff-only", "origin/main"]);
+  if (taskHead(record) === head) {
+    const review = join(worktree, "docs", `review-${id}.md`);
+    const last = reviewHistory(record).at(-1);
+    if (last && existsSync(review) && readFileSync(review, "utf8") === `${last}\n`) rmSync(review);
+    const removed = tryGit(["-C", primaryFolder, "worktree", "remove", worktree]);
+    if (removed.ok) {
+      const deleted = tryGit(["-C", primaryFolder, "update-ref", "-d", `refs/heads/${record.branch}`, head]);
+      if (!deleted.ok) process.stdout.write("Локальная ветка изменилась и сохранена.\n");
+    } else process.stdout.write(`PR слит. Сохранены ветка и worktree: ${removed.stderr}\n`);
+  } else process.stdout.write("PR слит. В рабочей ветке появился другой коммит, ветка и worktree сохранены.\n");
+  tryGit(["-C", primaryFolder, "fetch", "origin", "--quiet"]);
+  tryGit(["-C", primaryFolder, "merge", "--ff-only", "origin/main"]);
   if (record.codex_session_id) {
     const archived = runLogged(id, "codex", ["archive", record.codex_session_id], { cwd: primaryFolder });
     if (archived.status !== 0)
@@ -1930,8 +1986,8 @@ async function main() {
     if (task) return readyCommand(task, primaryFolder, foreground);
     return;
   }
-  if (command === "next") return nextCommand(target, primaryFolder);
-  if (command === "merge") return mergeCommand(target, primaryFolder);
+  if (command === "next") return withReviewLock(target, primaryFolder, nextCommand);
+  if (command === "merge") return withReviewLock(target, primaryFolder, mergeCommand);
 
   // Запасной run.
   if (!checkLimit()) return;
