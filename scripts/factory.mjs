@@ -273,17 +273,20 @@ export function applyWorkerReply(id, reply, fields = {}) {
   }));
 }
 
-// Пишет ответ в папку задачи как `NNN-<role>.json`, где NNN — максимальный номер файлов ответов плюс один.
+function nextReplyName(dir, role) {
+  const numbers = readdirSync(dir)
+    .map((name) => /^(\d+)-.+\.json$/.exec(name))
+    .filter(Boolean)
+    .map((match) => Number(match[1]));
+  return `${String(Math.max(0, ...numbers) + 1).padStart(3, "0")}-${role}.json`;
+}
+
 // Невалидный stdout сохраняется как есть. Возвращает путь файла.
 export function saveReply(id, role, stdout) {
   const dir = join(stateDir(), id);
   mkdirSync(dir, { recursive: true });
   for (;;) {
-    const numbers = readdirSync(dir)
-      .map((name) => /^(\d+)-.+\.json$/.exec(name))
-      .filter(Boolean)
-      .map((match) => Number(match[1]));
-    const file = join(dir, `${String(Math.max(0, ...numbers) + 1).padStart(3, "0")}-${role}.json`);
+    const file = join(dir, nextReplyName(dir, role));
     try {
       writeFileSync(file, stdout ?? "", { flag: "wx" });
       return file;
@@ -350,6 +353,7 @@ function runAgent(id, invocation, { worktree, primaryFolder, role, resumeSession
 
   return new Promise((resolve, reject) => {
     const child = execFile(invocation.command, args, options, (error, stdout, stderr) => {
+      if (error && !child.pid) return reject(error);
       const status = error ? (typeof error.code === "number" ? error.code : null) : 0;
       const failure =
         error?.killed && !error.code ? Object.assign(new Error("таймаут Codex"), { code: "ETIMEDOUT" }) : error;
@@ -357,7 +361,11 @@ function runAgent(id, invocation, { worktree, primaryFolder, role, resumeSession
     });
     child.stdin.end();
     try {
-      if (child.pid) updateTask(id, { agent_process: { pid: child.pid, pid_started_at: processStartedAt(child.pid) } });
+      if (child.pid)
+        updateTask(id, {
+          agent_process: { pid: child.pid, pid_started_at: processStartedAt(child.pid), role },
+          reason: role === "sh-red-tests" ? "запущен агент красных тестов" : "воркер запущен",
+        });
     } catch (error) {
       child.kill();
       reject(error);
@@ -549,7 +557,7 @@ function canResumeReview(record, kind) {
 }
 
 // Отметки старых правил обнаружения тестов требуют повторной сверки первого коммита.
-const RED_CHECK_VERSION = 1;
+const RED_CHECK_VERSION = 2;
 
 function redCheckIsCurrent(record) {
   if (
@@ -567,7 +575,7 @@ function redCheckIsCurrent(record) {
 function claimWorker(id, mode) {
   const startedAt = processStartedAt(process.pid);
   const from = MODES[mode.kind].from;
-  return setStage(id, "в работе", "воркер запущен", (current) => {
+  return setStage(id, "в работе", "подготовка запуска", (current) => {
     if (current.stage !== from && !canResumeReview(current, mode.kind))
       throw new ClaimError(`${id} не запущена: этап «${current.stage}», нужен «${from}»`);
     if (isAlive(current)) throw new ClaimError(`${id} не запущена: у записи живой процесс ${current.pid}`);
@@ -591,6 +599,7 @@ function claimWorker(id, mode) {
         : {}),
       pid: process.pid,
       worker_launch_pid: process.pid,
+      agent_process: null,
       pid_started_at: startedAt,
       session_id: fresh ? randomUUID() : current.session_id,
     };
@@ -639,8 +648,35 @@ function redTestLabels(file, text, id, labels) {
   if (file.startsWith("tests/api/") && !/^tests\/api\/src\/.+\.test\.ts$/.test(file)) return;
   if (!/^(?:apps\/(?:api|web)|packages\/(?:client-core|ui-tokens)|tools|tests\/(?:api|e2e))\//.test(file)) return;
   const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
-  const visit = (node, parentSkipped = false) => {
-    let skipped = parentSkipped;
+  // При сборе тестов выполняются модуль, вызванные им помощники и функции describe.
+  // Тела самих тестов, хуков и объявленных про запас функций к регистрации не относятся.
+  const visited = new Set();
+  let checker;
+  function localFunction(expr) {
+    if (!expr) return;
+    if (ts.isParenthesizedExpression(expr)) return localFunction(expr.expression);
+    if (ts.isArrowFunction(expr) || ts.isFunctionExpression(expr)) return expr;
+    if (!ts.isIdentifier(expr)) return;
+    if (!checker) {
+      const options = { noResolve: true, noLib: true };
+      const host = ts.createCompilerHost(options);
+      host.getSourceFile = (name) => (name === file ? source : undefined);
+      checker = ts.createProgram([file], options, host).getTypeChecker();
+    }
+    const decl = checker.getSymbolAtLocation(expr)?.valueDeclaration;
+    if (decl && ts.isFunctionDeclaration(decl)) return decl;
+    if (decl && ts.isVariableDeclaration(decl)) {
+      const init = decl.initializer;
+      if (init && (ts.isArrowFunction(init) || ts.isFunctionExpression(init))) return init;
+    }
+  }
+  function visitCallback(fn) {
+    if (!fn?.body || visited.has(fn)) return;
+    visited.add(fn);
+    visit(fn.body);
+  }
+  function visit(node) {
+    if (ts.isFunctionLike(node)) return;
     if (ts.isCallExpression(node)) {
       let callee = node.expression;
       if (ts.isCallExpression(callee)) callee = callee.expression;
@@ -651,27 +687,34 @@ function redTestLabels(file, text, id, labels) {
         if (["skip", "fixme", "todo", "skipIf", "runIf"].includes(callee.name.text)) enabled = false;
         callee = callee.expression;
       }
-      const [name, body] = node.arguments;
-      if (ts.isIdentifier(callee) && (callee.text === "describe" || (suite && callee.text === "test")) && !enabled)
-        skipped = true;
-      if (
-        enabled &&
-        !suite &&
-        !parentSkipped &&
-        ts.isIdentifier(callee) &&
-        ["it", "test"].includes(callee.text) &&
-        name &&
-        ts.isStringLiteralLike(name) &&
-        body
-      ) {
-        const match = /^\[(SH-\d+)\s+(AC-\d+(?:\s*,\s*AC-\d+)*)\]/i.exec(name.text);
-        if (match?.[1].toUpperCase() === id) {
-          for (const criterion of match[2].matchAll(/AC-(\d+)/gi)) labels.add(Number(criterion[1]));
+      if (ts.isIdentifier(callee)) {
+        if (callee.text === "describe" || (suite && callee.text === "test")) {
+          if (enabled) visitCallback(node.arguments.map(localFunction).find(Boolean));
+          return;
+        }
+        if (["it", "test"].includes(callee.text) && !suite) {
+          const [name, body] = node.arguments;
+          if (!enabled || !name || !ts.isStringLiteralLike(name) || !body) return;
+          const fn = localFunction(body) ?? localFunction(node.arguments[2]);
+          if (fn?.body && ts.isBlock(fn.body) && fn.body.statements.length === 0) return;
+          const match = /^\[(SH-\d+)\s+(AC-\d+(?:\s*,\s*AC-\d+)*)\]/i.exec(name.text);
+          if (match?.[1].toUpperCase() === id) {
+            for (const criterion of match[2].matchAll(/AC-(\d+)/gi)) labels.add(Number(criterion[1]));
+          }
+          return;
         }
       }
+      // forEach вызывает переданную функцию при регистрации набора тестов.
+      if (ts.isPropertyAccessExpression(node.expression) && node.expression.name.text === "forEach") {
+        const receiver = node.expression.expression;
+        if (!ts.isArrayLiteralExpression(receiver) || receiver.elements.length > 0) {
+          visitCallback(localFunction(node.arguments[0]));
+        }
+      }
+      visitCallback(localFunction(node.expression));
     }
-    ts.forEachChild(node, (child) => visit(child, skipped));
-  };
+    ts.forEachChild(node, visit);
+  }
   visit(source);
 }
 
@@ -884,6 +927,8 @@ function finishAgentResult(record) {
   const { id } = record;
   let result = readState().tasks[id].agent_result;
   if (!result) return null;
+  // Имя и содержимое уже сохранены с результатом. Повтор после сбоя восстанавливает тот же файл ответа.
+  if (result.archive) writeFileSync(join(stateDir(), id, result.archive.name), result.archive.stdout);
   let head = taskHead(record);
   if (result.phase === "red" || result.reply.stage === "готово") {
     try {
@@ -958,7 +1003,6 @@ async function runWorker(id, primaryFolder, mode = { kind: "start" }) {
       resumeSession: resume ? record.codex_session_id : undefined,
     });
     const stdout = result.stdout;
-    saveReply(id, "worker", stdout);
     const stderr = firstLine(result.stderr);
     if (stderr) logLine(id, `Codex stderr: ${stderr.slice(0, 200)}`);
     const reply = parseWorkerReply({
@@ -974,7 +1018,13 @@ async function runWorker(id, primaryFolder, mode = { kind: "start" }) {
       : reply;
     updateTask(id, {
       ...(result.sessionId ? { codex_session_id: result.sessionId, session_id: result.sessionId } : {}),
-      agent_result: { phase: "worker", head, message: `feat(task): ${id} реализация`, reply: final },
+      agent_result: {
+        phase: "worker",
+        head,
+        message: `feat(task): ${id} реализация`,
+        reply: final,
+        archive: { name: nextReplyName(join(stateDir(), id), "worker"), stdout },
+      },
     });
     finishAgentResult(record);
   } catch (error) {
@@ -983,6 +1033,9 @@ async function runWorker(id, primaryFolder, mode = { kind: "start" }) {
     } catch {
       // Состояние недоступно: остаётся этап «в работе» и мёртвый pid.
     }
+    process.stderr.write(`${id}: ошибка фабрики: ${reasonOf(error)}\n`);
+    process.exitCode = 1;
+    return false;
   } finally {
     try {
       updateTask(id, { pid: null, pid_started_at: "", agent_process: null });
@@ -998,14 +1051,13 @@ const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 // Запускает воркера для записи на этапе mode.from. Без foreground — фоновый процесс и сразу выход.
 async function launchWorker(record, primaryFolder, foreground, mode = { kind: "start" }) {
   const { id } = record;
-  const from = MODES[mode.kind].from;
   if (!existsSync(record.worktree)) {
     process.stdout.write(`${id} не запущена: нет worktree ${record.worktree}\n`);
     process.exitCode = 1;
     return;
   }
   const logPath = join(stateDir(), id, "log.txt");
-  process.stdout.write(`${id}: воркер запущен\nВетка: ${record.branch}\nЖурнал: ${logPath}\n`);
+  process.stdout.write(`Ветка: ${record.branch}\nЖурнал: ${logPath}\n`);
 
   if (foreground) {
     if (!(await runWorker(id, primaryFolder, mode))) return;
@@ -1031,22 +1083,29 @@ async function launchWorker(record, primaryFolder, foreground, mode = { kind: "s
     failure ||= `процесс вышел с кодом ${code}`;
   });
   child.unref();
-  const moved = () => {
+  const reportStart = () => {
     const current = readState().tasks[id];
-    return (
-      child.pid !== undefined &&
-      current?.worker_launch_pid === child.pid &&
-      (current.stage !== from || current.stage_changed_at !== record.stage_changed_at)
-    );
+    if (!child.pid || current?.worker_launch_pid !== child.pid) return false;
+    if (current.stage === "в работе") {
+      if (!current.agent_process?.pid) return false;
+      const agent = current.agent_process.role === "sh-red-tests" ? "агент красных тестов" : "воркер";
+      process.stdout.write(`${id}: ${agent} запущен\n`);
+    } else {
+      process.stdout.write(`${id}: ${current.stage}${current.reason ? `; ${current.reason}` : ""}\n`);
+      if (current.stage === "ошибка") process.exitCode = 1;
+    }
+    return true;
   };
   const deadline = Date.now() + START_WAIT_SECONDS * 1000;
   while (Date.now() < deadline) {
-    if (moved()) return;
+    if (reportStart()) return;
     if (failure) break;
     await sleep(50);
   }
-  if (moved()) return;
-  process.stdout.write(`${id}: фоновый процесс не начал работу${failure ? ` (${failure})` : ""}. Журнал: ${logPath}\n`);
+  if (reportStart()) return;
+  process.stdout.write(
+    `${id}: запуск фонового процесса не подтверждён${failure ? ` (${failure})` : ""}. Журнал: ${logPath}\n`,
+  );
   process.exitCode = 1;
 }
 

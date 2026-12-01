@@ -4,6 +4,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
@@ -1115,7 +1116,7 @@ function prepared(s: Scenario, id = "SH-901", title = TITLE_FABRIKA, branch = BR
   git(s.work, "worktree", "add", "-q", "--no-track", "-b", branch, worktree, "origin/main");
   const result = nodeEvalAll(
     s.work,
-    `m.createTask(${JSON.stringify(id)}, { title: ${JSON.stringify(title)}, branch: ${JSON.stringify(branch)}, worktree: ${JSON.stringify(worktree)}, reason: "ветка и worktree готовы", red_tests_pending: false, red_check_version: 1, red_card_base: ${JSON.stringify(git(worktree, "rev-parse", "HEAD"))}${fields} });`,
+    `m.createTask(${JSON.stringify(id)}, { title: ${JSON.stringify(title)}, branch: ${JSON.stringify(branch)}, worktree: ${JSON.stringify(worktree)}, reason: "ветка и worktree готовы", red_tests_pending: false, red_check_version: 2, red_card_base: ${JSON.stringify(git(worktree, "rev-parse", "HEAD"))}${fields} });`,
   );
   if (result.code !== 0) throw new Error(result.err);
   return { worktree, branch };
@@ -2975,7 +2976,7 @@ describe("factory: list", () => {
     const started = runFactory(s, s.work, ["run", "SH-901"]);
 
     expect(started.code).toBe(0);
-    expect(started.out).toContain("SH-901: воркер запущен");
+    expect(started.out).toMatch(/SH-901: (агент красных тестов запущен|воркер запущен|стоп)/);
     expect(codexCalls(s).map(({ args }) => args.at(-1)?.match(/Роль: (sh-[a-z-]+)/)?.[1])).toEqual([
       "sh-red-tests",
       "sh-worker",
@@ -3582,20 +3583,67 @@ describe("factory: ready запускает sh-red-tests (SH-108)", () => {
     expect(git(worktree, "diff", "--cached", "--name-only")).toBe("");
   }, 20_000);
 
-  it("[SH-108 AC-10] в старой ветке требует активные хуки установленной фабрики до запуска воркера", () => {
+  it.each([true, false])(
+    "[SH-108 AC-10] в старой ветке требует активные хуки до запуска воркера, foreground=%s",
+    (foreground) => {
+      const s = happy();
+      const { worktree } = prepared(s);
+      expect(existsSync(join(worktree, "scripts/hooks/codex-worker-guard.mjs"))).toBe(false);
+      const refused = runFactory(s, s.work, ["run", "SH-901", ...(foreground ? ["--foreground"] : [])], {
+        env: { FAKE_UNTRUSTED_HOOK: "1" },
+      });
+      expect(refused.code, refused.out).toBe(1);
+      expect(refused.out).not.toContain("воркер запущен");
+      expect(refused.out).toContain("Codex не подтвердил хуки");
+      expect(readTasks(s)["SH-901"]?.reason).toContain("Codex не подтвердил хуки");
+      expect(codexCalls(s)).toHaveLength(0);
+      runFactory(s, s.work, ["continue", "SH-901", "--foreground"], {
+        env: { FAKE_CODEX_WRITE_IMPLEMENTATION: "1", FAKE_CODEX_RESULT: "ГОТОВО SH-901" },
+      });
+      expect(readTasks(s)["SH-901"]?.stage).toBe("готово");
+      expect(codexCalls(s)[0]?.args.some((a) => a.includes(repoRoot + "/scripts/hooks/codex-worker-guard.mjs"))).toBe(
+        true,
+      );
+    },
+  );
+
+  it("[SH-108 AC-10] после записи СТОП продолжение ждёт ответа владельца", () => {
     const s = happy();
-    const { worktree } = prepared(s);
-    expect(existsSync(join(worktree, "scripts/hooks/codex-worker-guard.mjs"))).toBe(false);
-    runFactory(s, s.work, ["run", "SH-901", "--foreground"], { env: { FAKE_UNTRUSTED_HOOK: "1" } });
-    expect(readTasks(s)["SH-901"]?.reason).toContain("Codex не подтвердил хуки");
-    expect(codexCalls(s)).toHaveLength(0);
-    runFactory(s, s.work, ["continue", "SH-901", "--foreground"], {
-      env: { FAKE_CODEX_WRITE_IMPLEMENTATION: "1", FAKE_CODEX_RESULT: "ГОТОВО SH-901" },
-    });
-    expect(readTasks(s)["SH-901"]?.stage).toBe("готово");
-    expect(codexCalls(s)[0]?.args.some((a) => a.includes(repoRoot + "/scripts/hooks/codex-worker-guard.mjs"))).toBe(
-      true,
+    prepared(s);
+    const stopAfterReply = join(s.base, "stop-after-reply.cjs");
+    writeFileSync(
+      stopAfterReply,
+      `
+const fs = require("node:fs");
+const write = fs.writeFileSync;
+fs.writeFileSync = function (file, ...args) {
+  const result = write.call(this, file, ...args);
+  if (String(file).endsWith("-worker.json")) process.exit(91);
+  return result;
+};
+require("node:module").syncBuiltinESMExports();
+`,
     );
+    const first = runFactory(s, s.work, ["run", "SH-901", "--foreground"], {
+      env: { NODE_OPTIONS: "--require " + stopAfterReply, FAKE_CODEX_RESULT: STOP_TEXT },
+      settle: false,
+    });
+    expect(first.code, first.out).toBe(91);
+    const retry = runFactory(s, s.work, ["continue", "SH-901", "--foreground"], {
+      env: { FAKE_CODEX_RESULT: "ГОТОВО SH-901" },
+    });
+    expect(codexCalls(s)).toHaveLength(0);
+    expect(readTasks(s)["SH-901"]?.stage, retry.out).toBe("стоп");
+    expect(runFactory(s, s.work, []).out).toContain("Вопрос владельцу:");
+    expect(readdirSync(join(s.stateDir, "SH-901")).filter((f) => f.endsWith("-worker.json"))).toHaveLength(1);
+    const answer = runFactory(s, s.work, ["answer", "SH-901", "первый вариант", "--foreground"], {
+      env: { FAKE_CODEX_RESULT: "ГОТОВО SH-901" },
+    });
+    expect(answer.code, answer.out).toBe(0);
+    const calls = codexCalls(s);
+    expect(calls.map((call) => call.role)).toEqual(["sh-worker"]);
+    expect(calls[0]?.args.at(-1)).toContain("первый вариант");
+    expect(readdirSync(join(s.stateDir, "SH-901")).filter((f) => f.endsWith("-worker.json"))).toHaveLength(2);
   });
 
   it("[SH-108 AC-10] answer продолжает сохранённый черновик воркера после СТОП", () => {
@@ -3619,7 +3667,11 @@ describe("factory: ready запускает sh-red-tests (SH-108)", () => {
       const { worktree } = prepared(s);
       const base = git(worktree, "rev-parse", "HEAD");
       const path = reason === "исчезнувший коммит" ? "tools/tests/old.test.ts" : "packages/ui-tokens/src/old.test.ts";
-      commitFiles(worktree, { [path]: "it('[SH-901 AC-1, AC-2] old', () => {});" }, "старый красный коммит");
+      commitFiles(
+        worktree,
+        { [path]: "it('[SH-901 AC-1, AC-2] old', () => { expect(actual).toBe(1) });" },
+        "старый красный коммит",
+      );
       const saved = git(worktree, "rev-parse", "HEAD");
       if (reason === "исчезнувший коммит") git(worktree, "reset", "--keep", base);
       const fields = {
@@ -3638,13 +3690,49 @@ describe("factory: ready запускает sh-red-tests (SH-108)", () => {
   it("[SH-108 AC-10] принимает корректный красный коммит прежней фабрики без повторного запуска агента", () => {
     const s = happy();
     const { worktree } = prepared(s);
-    commitFiles(worktree, { "tools/tests/old.test.ts": "it('[SH-901 AC-1, AC-2] old', () => {});" }, "красные тесты");
+    commitFiles(
+      worktree,
+      { "tools/tests/old.test.ts": "it('[SH-901 AC-1, AC-2] old', () => { expect(actual).toBe(1) });" },
+      "красные тесты",
+    );
     const fields = { stage: "ошибка", red_card_base: git(worktree, "rev-parse", "HEAD"), red_check_version: null };
     expect(nodeEval(s.work, `m.updateTask("SH-901", ${JSON.stringify(fields)})`).code).toBe(0);
     const result = runFactory(s, s.work, ["continue", "SH-901", "--foreground"]);
     expect(result.code, result.out).toBe(0);
     expect(codexCalls(s).map((call) => call.role)).toEqual(["sh-worker"]);
   });
+
+  it.each([
+    { invoke: "", accepted: false },
+    { invoke: "register();", accepted: true },
+    { invoke: "[1, 2].forEach(register);", accepted: true },
+    { invoke: "test.describe(() => { register(); });", accepted: true, playwright: true },
+    { invoke: "it('[SH-901 AC-1] empty', () => {});", accepted: false },
+  ])(
+    "[SH-108 AC-1] учитывает метку при регистрации тестов: $invoke ($accepted)",
+    ({ invoke, accepted, playwright }) => {
+      const s = happy();
+      const { worktree } = prepared(s, "SH-901", TITLE_FABRIKA, BRANCH_901, ", red_tests_pending: true");
+      const test = playwright ? "test" : "it";
+      const source = [
+        playwright
+          ? "import { test, expect } from '@playwright/test';"
+          : "import { describe, it, expect } from 'vitest';",
+        `function register() { ${test}('[SH-901 AC-1] hidden', () => { expect(0).toBe(1) }); }`,
+        playwright
+          ? "test('[SH-901 AC-2] works', () => { expect(0).toBe(2) });"
+          : "describe('suite', () => { it('[SH-901 AC-2] works', () => { expect(0).toBe(2) }); }, 10000);",
+        invoke,
+      ].join("\n");
+      const file = playwright ? "tests/e2e/src/registration.spec.ts" : "tools/tests/registration.test.ts";
+      commitFiles(worktree, { [file]: source }, "test: проверка регистрации");
+      const result = runFactory(s, s.work, ["run", "SH-901", "--foreground"], {
+        env: { FAKE_CODEX_SKIP_RED_COMMIT: "1" },
+      });
+      expect(result.code, result.out).toBe(accepted ? 0 : 1);
+      expect(codexCalls(s).map((call) => call.role)).toEqual([accepted ? "sh-worker" : "sh-red-tests"]);
+    },
+  );
 
   it("[SH-108 AC-1] метки в комментарии не заменяют тесты", () => {
     const s = makeRepo([{ id: "SH-901", title: TITLE_FABRIKA }]);
