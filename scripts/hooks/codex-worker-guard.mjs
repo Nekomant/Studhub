@@ -1,10 +1,13 @@
 #!/usr/bin/env node
 // Ограничение для воркера фабрики. Дополнительная проверка диффа остаётся в factory.mjs:
 // хуки Codex не являются полной границей безопасности для каждого инструмента.
-import { readFileSync } from "node:fs";
+import { lstatSync, readFileSync, realpathSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { matchesRule, WORKER_ALLOWED, WORKER_DISALLOWED } from "../lib/factory-tools.mjs";
+import { checkCommand } from "./verifier-bash-guard.mjs";
 
-if (process.env.STUDHUB_FACTORY_ROLE !== "sh-worker") process.exit(0);
+const role = process.env.STUDHUB_FACTORY_ROLE;
+if (!["sh-worker", "sh-verifier", "sh-red-tests"].includes(role)) process.exit(0);
 
 const deny = (reason) => {
   process.stdout.write(
@@ -28,9 +31,16 @@ try {
 
 const tool = input.tool_name;
 const arg = input.tool_input ?? {};
-if (tool === "Bash") {
-  const command = arg.command;
-  if (typeof command !== "string" || /[\n;|`]|&&|\|\||\$\(/.test(command)) deny("Составные команды воркеру запрещены");
+const shell = tool === "Bash" || tool === "exec_command";
+if (role === "sh-verifier") {
+  if (!shell) deny("Верификатор работает только на чтение");
+  const reason = checkCommand(arg.command ?? arg.cmd);
+  if (reason) deny(reason);
+  process.exit(0);
+}
+if (shell) {
+  const command = arg.command ?? arg.cmd;
+  if (typeof command !== "string" || /[\r\n;&|<>`$()]/.test(command)) deny("Составные команды воркеру запрещены");
   const allowed = WORKER_ALLOWED.filter(
     (rule) => !/^Bash\((?:backlog|git (?:add|commit|push|switch|branch|fetch|mv|rm|restore))/.test(rule),
   );
@@ -40,7 +50,38 @@ if (tool === "Bash") {
   )
     deny("Команда не входит в права воркера фабрики");
 } else if (["apply_patch", "Edit", "Write"].includes(tool)) {
-  const payload = JSON.stringify(arg);
-  if (/(?:^|[\/\s"'])backlog\/|\.codex\/hooks\.json|codex-worker-guard\.mjs/.test(payload))
-    deny("Воркер не меняет backlog и правила своих прав");
+  const root = realpathSync(process.env.STUDHUB_FACTORY_WORKTREE ?? process.cwd());
+  const cwd = input.cwd ?? process.cwd();
+  function canonical(path) {
+    if (lstatSync(path, { throwIfNoEntry: false })) return realpathSync(path);
+    return join(canonical(dirname(path)), basename(path));
+  }
+  const patch = typeof arg === "string" ? arg : (arg.patch ?? arg.input ?? arg.command);
+  const files =
+    tool === "apply_patch"
+      ? [...String(patch ?? "").matchAll(/^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+)$/gm)].map(
+          (match) => match[1],
+        )
+      : [arg.file_path ?? arg.path];
+  if (!files.length) deny("Не удалось определить пути правки");
+  for (const file of files) {
+    if (typeof file !== "string" || !file.trim()) deny("Не указан путь файла");
+    try {
+      const absolute = resolve(cwd, file);
+      for (const path of [absolute, canonical(absolute)]) {
+        const name = relative(root, path);
+        if (
+          !name ||
+          name === ".." ||
+          name.startsWith("../") ||
+          isAbsolute(name) ||
+          /^(?:backlog|\.git|\.codex|scripts\/hooks)(?:\/|$)/i.test(name) ||
+          name === "scripts/lib/factory-tools.mjs"
+        )
+          deny("Путь находится вне разрешённой области задачи");
+      }
+    } catch {
+      deny("Не удалось проверить путь файла");
+    }
+  }
 }

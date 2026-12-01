@@ -23,6 +23,20 @@ describe("Codex: права воркера фабрики", () => {
     expect(decision("apply_patch", { command: "*** Update File: backlog/tasks/sh-108.md" })).toBe("deny");
   });
 
+  it("[SH-108 AC-1] проверяет пути патча, включая назначение переноса", () => {
+    const patch = "*** Begin Patch\n*** Update File: README.md\n+См. backlog/tasks/\n*** End Patch";
+    expect(decision("apply_patch", { input: patch })).toBe("allow");
+    expect(decision("apply_patch", { input: "*** Update File: README.md\n*** Move to: backlog/other.md" })).toBe(
+      "deny",
+    );
+  });
+
+  it("[SH-108 AC-1] запрещает запись через перенаправление и применяет правила верификатора", () => {
+    expect(decision("Bash", { command: "git status > report.txt" })).toBe("deny");
+    expect(decision("Bash", { command: "git status" }, "sh-verifier")).toBe("allow");
+    expect(decision("Bash", { command: "git add README.md" }, "sh-verifier")).toBe("deny");
+  });
+
   it("[SH-108 AC-1] воркер может запускать проверку тестов", () => {
     expect(decision("Bash", { command: "pnpm test" })).toBe("allow");
   });

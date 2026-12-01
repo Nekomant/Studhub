@@ -3231,6 +3231,20 @@ describe("factory: ready запускает sh-red-tests (SH-108)", () => {
     ]);
   }, 20_000);
 
+  it("[SH-108 AC-10] answer продолжает сохранённый черновик воркера после СТОП", () => {
+    const s = happy();
+    const { worktree } = prepared(s);
+    runFactory(s, s.work, ["run", "SH-901", "--foreground"], {
+      env: { FAKE_CODEX_WRITE_IMPLEMENTATION: "1", FAKE_CODEX_RESULT: STOP_TEXT },
+    });
+    const answer = runFactory(s, s.work, ["answer", "SH-901", "первый вариант", "--foreground"], {
+      env: { FAKE_CODEX_RESULT: "ГОТОВО SH-901" },
+    });
+    expect(answer.code, answer.out).toBe(0);
+    expect(git(worktree, "show", "HEAD:implementation.ts")).toContain("export const ready");
+    expect(codexCalls(s).at(-1)?.args.at(-1)).toContain("первый вариант");
+  });
+
   it("[SH-108 AC-1] метки в комментарии не заменяют тесты", () => {
     const s = makeRepo([{ id: "SH-901", title: TITLE_FABRIKA }]);
     const failed = runFactory(s, s.work, ["ready", "SH-901", "--foreground"], {
@@ -3568,6 +3582,27 @@ describe("factory: merge (SH-107)", () => {
     expect(code).toBe(1);
     expect(out).toContain("вершина PR изменилась");
     expect(calls).not.toContain("gh pr merge");
+  });
+
+  it("[SH-108 AC-6] сохраняет черновики владельца и включает в ретро предыдущие круги", () => {
+    const s = happy();
+    const { worktree } = taskInWork(s, { prUrl: "https://github.com/x/y/pull/1" });
+    writeFileSync(join(worktree, "draft.md"), "черновик");
+    git(worktree, "add", "draft.md");
+    const dir = join(s.stateDir, "SH-901");
+    mkdirSync(dir, { recursive: true });
+    for (const [index, reason] of ["первое замечание", "второе замечание"].entries()) {
+      writeFileSync(join(dir, `00${index + 1}-reviewer.json`), JSON.stringify({ result: `блокирует: 1\n${reason}` }));
+    }
+    const merged = runFactory(s, s.work, ["merge", "SH-901"]);
+    expect(merged.code, merged.out).toBe(0);
+    expect(
+      codexCalls(s)
+        .find((call) => call.role === "sh-retro")
+        ?.args.at(-1),
+    ).toMatch(/первое замечание[\s\S]*второе замечание/);
+    expect(git(s.work, "ls-tree", "--name-only", "origin/main", "draft.md")).toBe("");
+    expect(git(worktree, "diff", "--cached", "--name-only")).toBe("draft.md");
   });
 
   it("[SH-107 AC-25] зелёный CI: коммитит статус Merged и сливает PR squash", () => {
