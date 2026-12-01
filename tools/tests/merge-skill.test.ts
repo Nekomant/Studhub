@@ -26,10 +26,10 @@ function frontmatter(text: string): Record<string, string> {
 }
 
 describe("[SH-108 AC-6] скилл /merge", () => {
-  it("[SH-108 AC-6] frontmatter: name merge, disable-model-invocation: true, нет model", () => {
+  it("[SH-108 AC-6] frontmatter: name merge, разрешён вызов по команде владельца, нет model", () => {
     const fields = frontmatter(skillText());
     expect(fields.name).toBe("merge");
-    expect(fields["disable-model-invocation"]).toBe("true");
+    expect(fields["disable-model-invocation"]).not.toBe("true");
     expect(fields).not.toHaveProperty("model");
   });
 

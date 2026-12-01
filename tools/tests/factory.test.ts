@@ -291,7 +291,7 @@ function makeRepo(tasks: FixtureTask[], options: RepoOptions = {}): Scenario {
     writeFileSync(join(seed, ".claude/agents", `${role}.md`), `Роль ${role}.`);
   }
   writeFileSync(join(seed, "README.md"), "readme\n");
-  writeFileSync(join(seed, ".gitignore"), ".claude/worktrees/\n.claude/settings.local.json\n");
+  writeFileSync(join(seed, ".gitignore"), ".env\n.claude/worktrees/\n.claude/settings.local.json\n");
   for (const task of tasks) writeFileSync(join(seed, taskPath(task.id)), taskFile(task));
   for (const [dir, list] of [
     ["backlog/archive/tasks", options.archived],
