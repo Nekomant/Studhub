@@ -7,7 +7,7 @@ import { describe, expect, it } from "vitest";
 
 const repoRoot = resolve(import.meta.dirname, "../..");
 const read = (path: string) => readFileSync(join(repoRoot, path), "utf8");
-const SKILL = ".claude/skills/merge/SKILL.md";
+const SKILL = ".agents/skills/merge/SKILL.md";
 
 function skillText() {
   expect(existsSync(join(repoRoot, SKILL)), ".claude/skills/merge/SKILL.md не существует").toBe(true);
@@ -31,6 +31,12 @@ describe("[SH-108 AC-6] скилл /merge", () => {
     expect(fields.name).toBe("merge");
     expect(fields["disable-model-invocation"]).not.toBe("true");
     expect(fields).not.toHaveProperty("model");
+  });
+
+  it.each(["слить SH-NNN", "влить SH-NNN"])("[SH-108 AC-6] Codex видит команду «%s» вне /ready", (phrase) => {
+    const { description } = frontmatter(skillText());
+    expect(description).toContain(phrase);
+    expect(description).toContain("factory merge");
   });
 
   it("[SH-108 AC-6] мапит «слить»/«влить» на factory merge", () => {
