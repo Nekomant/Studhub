@@ -1247,7 +1247,7 @@ async function nextCommand(id, primaryFolder) {
   if (red.verifier && red.errors.length === 1) {
     const verifier = agentInvocation("sh-verifier", {
       sessionId: randomUUID(),
-      prompt: `sh-verifier Проверь ${id}. Фабрика выполнила pnpm test, Biome, tsc и ac:check${dod.e2eChanged ? ", а также pnpm test:e2e для изменённых браузерных тестов" : ""}. Если все автоматические критерии подтверждены и изменения тестов согласованы, заверши отчёт отдельной строкой «ПРАВКИ ТЕСТОВ ПОДТВЕРЖДЕНЫ».`,
+      prompt: `sh-verifier Проверь ${id}. Фабрика выполнила pnpm test, Biome, tsc и ac:check${dod.e2eChanged ? ", а также pnpm test:e2e для изменённых браузерных тестов" : ""}. Все перечисленные команды завершились с кодом 0 на коммите ${taskHead(record)}. Используй этот результат проверки. Если все автоматические критерии подтверждены и изменения тестов согласованы, заверши отчёт отдельной строкой «ПРАВКИ ТЕСТОВ ПОДТВЕРЖДЕНЫ».`,
     });
     const result = runAgent(id, verifier, {
       worktree,
@@ -1341,16 +1341,15 @@ function commitMergedStatus(record) {
   const tracked = `backlog/tasks/${file}`;
   const inHead = tryGit(["-C", record.worktree, "show", `HEAD:${tracked}`]);
   if (inHead.ok && inHead.stdout === updated) return;
-  const commit = tryGit([
-    "-C",
-    record.worktree,
-    "commit",
-    "--only",
-    "-m",
-    `chore(backlog): ${record.id} Merged`,
-    "--",
-    tracked,
-  ]);
+  commitTaskCard(record, tracked, `chore(backlog): ${record.id} Merged`);
+}
+
+// Отдельный коммит карточки фабрикой, вне коммита реализации воркера.
+export function commitTaskCard(record, tracked, message) {
+  taskHead(record);
+  if (!tracked.startsWith(`backlog/tasks/${record.id.toLowerCase()} - `) || tracked.slice(14).includes("/"))
+    throw new Error("ожидалась карточка текущей задачи");
+  const commit = tryGit(["-C", record.worktree, "commit", "--only", "-m", message, "--", tracked]);
   if (!commit.ok) throw new Error(firstLine(commit.stderr) || "не удалось зафиксировать статус Merged");
 }
 
