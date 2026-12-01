@@ -516,9 +516,12 @@ describe("factory: выбор кандидатов", () => {
   });
 
   it("[SH-093 AC-2] несколько кандидатов: номер запускает выбранную задачу", () => {
-    const s = picker();
+    const s = makeRepo([
+      { id: "SH-901", title: "Первая", priority: "high" },
+      { id: "SH-902", title: "Вторая", testLevel: "Ручная" },
+    ]);
 
-    const { code, out } = runFactory(s, s.work, ["run"], { input: "2\n" });
+    const { code, out } = runFactory(s, s.work, ["run", "--foreground"], { input: "2\n" });
 
     expect(code).toBe(0);
     expect(branchesOf(s.work).filter((name) => name.startsWith("sh-902-"))).toHaveLength(1);
