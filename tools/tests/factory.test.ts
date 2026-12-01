@@ -88,7 +88,9 @@ if (pair === "pr create") {
 } else if (pair === "run watch") {
   process.exitCode = Number(process.env.FAKE_WATCH_EXIT ?? 0);
 } else if (pair === "pr view") {
-  process.stdout.write(process.env.FAKE_PR_STATE ?? "MERGED");
+  process.stdout.write(a.includes("headRefOid")
+    ? (process.env.FAKE_PR_HEAD ?? cp.execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim())
+    : (process.env.FAKE_PR_STATE ?? "MERGED"));
 } else if (pair === "pr checks") {
   process.stdout.write(process.env.FAKE_GH_CHECKS ?? '{"state":"SUCCESS"}');
   process.exitCode = exit;
@@ -177,7 +179,7 @@ if (red && !env.FAKE_CODEX_SKIP_RED_COMMIT) {
 if (role === "sh-worker" && env.FAKE_CODEX_WRITE_IMPLEMENTATION) {
   fs.writeFileSync("implementation.ts", "export const ready = true;");
 }
-const text = red ? "готово" : (env.FAKE_CODEX_RESULT ?? (role === "sh-worker" ? "СТОП " + id + ": заглушка" : "чисто"));
+const text = red ? "готово" : (env.FAKE_CODEX_RESULT ?? (role === "sh-worker" ? "СТОП " + id + ": заглушка" : role === "sh-retro" ? "## " + id + " ретро\\nИтог: кругов 1" : "чисто"));
 const sessionId = args.includes("resume") ? args.at(-2) : require("node:crypto").randomUUID();
 const events = [
   {type: "thread.started", thread_id: sessionId},
@@ -3034,6 +3036,9 @@ function taskInWork(s: Scenario, opts: { round?: number; remarks?: number; prUrl
     }`,
   );
   commitRedGreen(worktree);
+  const state = JSON.parse(readFileSync(stateFileOf(s), "utf8"));
+  state.tasks["SH-901"].approved_head = git(worktree, "rev-parse", "HEAD");
+  writeFileSync(stateFileOf(s), JSON.stringify(state));
   if (opts.push !== false) git(worktree, "push", "-q", "origin", branch);
   return { worktree, branch };
 }
@@ -3235,7 +3240,7 @@ describe("factory: ready запускает sh-red-tests (SH-108)", () => {
     expect(git(worktree, "rev-parse", "HEAD")).toBe(git(worktree, "rev-parse", "origin/main"));
   });
 
-  it("[SH-108 AC-1] существующий красный коммит требует метки всех автоматических критериев", () => {
+  it("[SH-108 AC-1] неполный красный коммит дополняется до запуска воркера", () => {
     const s = makeRepo([{ id: "SH-901", title: TITLE_FABRIKA }]);
     const { worktree } = prepared(s, "SH-901", TITLE_FABRIKA, BRANCH_901, ", red_tests_pending: true");
     commitFiles(
@@ -3244,9 +3249,8 @@ describe("factory: ready запускает sh-red-tests (SH-108)", () => {
       "test: неполный красный коммит",
     );
     const { code, out } = runFactory(s, s.work, ["run", "SH-901", "--foreground"]);
-    expect(out).toContain("[SH-901 AC-2]");
-    expect(code).toBe(1);
-    expect(codexCalls(s)).toHaveLength(0);
+    expect(code, out).toBe(0);
+    expect(codexCalls(s).map((call) => call.role)).toEqual(["sh-red-tests", "sh-worker"]);
   });
 
   it("[SH-108 AC-1] ready останавливается без красного коммита, continue повторяет этап", () => {
@@ -3553,6 +3557,16 @@ describe("factory: next — CI и этапы (SH-107)", () => {
 });
 
 describe("factory: merge (SH-107)", () => {
+  it("[SH-108 AC-6] не сливает коммит после одобренной вершины PR", () => {
+    const s = happy();
+    const { worktree } = taskInWork(s, { prUrl: "https://github.com/x/y/pull/1" });
+    commitFiles(worktree, { "src/unreviewed.ts": "export const value = 1;\n" }, "непроверенная правка");
+    const { code, out, calls } = runFactory(s, s.work, ["merge", "SH-901"]);
+    expect(code).toBe(1);
+    expect(out).toContain("вершина PR изменилась");
+    expect(calls).not.toContain("gh pr merge");
+  });
+
   it("[SH-107 AC-25] зелёный CI: коммитит статус Merged и сливает PR squash", () => {
     const s = happy();
     taskInWork(s, { prUrl: "https://github.com/x/y/pull/1" });

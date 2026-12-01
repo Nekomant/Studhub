@@ -1,7 +1,6 @@
 ---
 name: merge
 description: "Команда /merge сливает готовую задачу Studhub SH-NNN через фабрику. Владелец запускает её для проверки CI и squash-слияния. Ответ занимает одну строку."
-disable-model-invocation: true
 ---
 
 # /merge: слияние задачи фабрикой
