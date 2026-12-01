@@ -637,6 +637,46 @@ function assertRedTestCoverage(task, files, contents) {
     throw new Error(`нет тестов с метками ${missing.map((index) => `[${task.id} AC-${index}]`).join(", ")}`);
 }
 
+// Для файлов, записанных командой генерации, Codex не выдаёт событие file_change.
+// Сравниваем содержимое с результатом генератора этой ветки, не записывая его в worktree.
+const generatedOutputs = new Map([
+  [
+    "apps/api/openapi.json",
+    'import { buildOpenApiDocument } from "./apps/api/src/openapi.ts"; process.stdout.write(JSON.stringify(buildOpenApiDocument(), null, 2) + "\\n");',
+  ],
+  [
+    "packages/client-core/src/api/schema.ts",
+    'import { generateSchema } from "./packages/client-core/scripts/gen-client.mjs"; process.stdout.write(await generateSchema("apps/api/openapi.json"));',
+  ],
+]);
+
+function matchesGeneratedOutput(worktree, file, expression) {
+  const path = join(worktree, file);
+  const stat = lstatSync(path, { throwIfNoEntry: false });
+  if (!stat?.isFile() || (stat.mode & 0o111) !== 0) return false;
+  const result = spawnSync(
+    process.execPath,
+    [
+      "--permission",
+      `--allow-fs-read=${worktree}`,
+      `--allow-fs-read=${fileURLToPath(new URL("../", import.meta.url))}`,
+      "--input-type=module",
+      "-e",
+      expression,
+    ],
+    {
+      cwd: worktree,
+      timeout: 60_000,
+      maxBuffer: REPLY_MAX_BUFFER,
+    },
+  );
+  if (result.status !== 0)
+    throw new Error(
+      `не удалось проверить генерацию ${file}: ${firstLine(String(result.stderr || result.error || result.signal))}`,
+    );
+  return result.stdout.equals(readFileSync(path));
+}
+
 export function commitAgentChanges(record, expectedHead, message, redTask, amend = false, agentFiles) {
   if (taskHead(record) !== expectedHead) throw new Error("HEAD изменился во время работы агента");
   const args = ["-C", record.worktree, "--literal-pathspecs"];
@@ -656,9 +696,16 @@ export function commitAgentChanges(record, expectedHead, message, redTask, amend
   if (files.some((file) => file.startsWith("backlog/")))
     throw new Error("агент изменил backlog/: изменения статусов и карточек делает только фабрика");
   if (agentFiles) {
-    const unknown = files.filter((file) => !agentFiles.includes(file));
+    const unknown = files.filter((file) => !agentFiles.includes(file) && (redTask || !generatedOutputs.has(file)));
     if (unknown.length)
       throw new Error(`Codex не подтвердил правки файлов: ${unknown.join(", ")}. Черновики сохранены.`);
+    if (!redTask) {
+      for (const file of files) {
+        const expression = generatedOutputs.get(file);
+        if (expression && !matchesGeneratedOutput(record.worktree, file, expression))
+          throw new Error(`файл ${file} отличается от результата генератора. Черновики сохранены.`);
+      }
+    }
   }
   if (redTask && files.length === 0) throw new Error("агент не оставил файлов тестов");
   if (redTask && files.some((file) => !isTestFile(file))) throw new Error("агент изменил файлы вне тестов");

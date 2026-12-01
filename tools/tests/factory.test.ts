@@ -3234,6 +3234,57 @@ describe("factory: ready запускает sh-red-tests (SH-108)", () => {
     ]);
   }, 20_000);
 
+  it("[SH-108 AC-10] фабрика принимает результат генератора и сохраняет посторонний черновик", () => {
+    const s = happy();
+    const { worktree } = prepared(s);
+    const schema = "packages/client-core/src/api/schema.ts";
+    const spec = "apps/api/openapi.json";
+    const scripts = "packages/client-core/scripts";
+    const routes = "apps/api/src";
+    const original = JSON.stringify({ openapi: "3.1.0", info: { title: "Test", version: "1" }, paths: {} });
+    commitFiles(worktree, { [schema]: "", [spec]: original }, "исходная схема");
+    symlinkSync(join(repoRoot, scripts), join(worktree, scripts));
+    symlinkSync(join(repoRoot, routes), join(worktree, routes));
+    git(worktree, "add", "--", scripts, routes);
+    git(worktree, "commit", "-qm", "подключить генераторы к фикстуре");
+
+    const record = JSON.stringify({ id: "SH-901", worktree, branch: BRANCH_901 });
+    const head = git(worktree, "rev-parse", "HEAD");
+    const commit = () =>
+      nodeEvalAll(
+        worktree,
+        `f.commitAgentChanges(${record}, ${JSON.stringify(head)}, "feat(task): SH-901 обновить клиент", undefined, false, ["implementation.ts"])`,
+      );
+    const run = (args: string[]) => {
+      const result = spawnSync(process.execPath, args, { cwd: worktree, encoding: "utf8" });
+      expect(result.status, result.stderr).toBe(0);
+    };
+    writeFileSync(join(worktree, "implementation.ts"), "export const version = 2;");
+    // Источники доступны по ссылкам: явные --spec и --out направляют вывод в репозиторий фикстуры.
+    const realApi = readFileSync(join(repoRoot, spec));
+    writeFileSync(join(worktree, spec), realApi);
+    run([join(repoRoot, scripts, "gen-client.mjs"), "--spec", spec, "--out", schema]);
+    const generated = readFileSync(join(worktree, schema), "utf8");
+    expect(generated).toContain("pnpm gen:client");
+    writeFileSync(join(worktree, schema), generated + "// ручная правка\n");
+    expect(commit().err).toContain(schema);
+    expect(readFileSync(join(worktree, schema), "utf8")).toContain("// ручная правка");
+
+    writeFileSync(join(worktree, schema), generated);
+    writeFileSync(join(worktree, "draft.md"), "черновик владельца");
+    expect(commit().err).toContain("draft.md");
+    expect(git(worktree, "rev-parse", "HEAD")).toBe(head);
+    expect(git(worktree, "diff", "--cached", "--name-only")).toBe("");
+    expect(readFileSync(join(worktree, "draft.md"), "utf8")).toBe("черновик владельца");
+    rmSync(join(worktree, "draft.md"));
+
+    const result = commit();
+    expect(result.code, result.err).toBe(0);
+    expect(git(worktree, "diff", "--name-only", head, "HEAD").split("\n").sort()).toEqual(
+      [spec, "implementation.ts", schema].sort(),
+    );
+  }, 30_000);
+
   it("[SH-108 AC-10] answer продолжает сохранённый черновик воркера после СТОП", () => {
     const s = happy();
     const { worktree } = prepared(s);
