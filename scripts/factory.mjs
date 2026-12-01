@@ -518,11 +518,16 @@ function canResumeReview(record, kind) {
   );
 }
 
-function cardChangedSinceRed(record) {
+function redCheckIsCurrent(record) {
+  if (
+    !record.red_card_base ||
+    !tryGit(["-C", record.worktree, "merge-base", "--is-ancestor", record.red_card_base, "HEAD"]).ok
+  )
+    return false;
   const task = readTasks(record.worktree).find(({ id }) => id === record.id);
-  if (!task) return true;
-  return !tryGit(["-C", record.worktree, "diff", "--quiet", record.red_card_base || TARGET, "HEAD", "--", task.file])
-    .ok;
+  return Boolean(
+    task && tryGit(["-C", record.worktree, "diff", "--quiet", record.red_card_base, "HEAD", "--", task.file]).ok,
+  );
 }
 
 function claimWorker(id, mode) {
@@ -542,8 +547,7 @@ function claimWorker(id, mode) {
     const fresh = mode.kind === "start" || (mode.kind === "continue" && !current.session_ready);
     return {
       red_tests_pending:
-        current.red_tests_pending === true ||
-        ((current.red_tests_pending == null || cardChangedSinceRed(current)) && !hasValidRedCommit(current)),
+        current.red_tests_pending === true || (!redCheckIsCurrent(current) && !hasValidRedCommit(current)),
       pid: process.pid,
       worker_launch_pid: process.pid,
       pid_started_at: startedAt,
@@ -588,6 +592,7 @@ function hasValidRedCommit(record) {
 
 function redTestLabels(file, text, id, labels) {
   if (!/\.(test|spec)\.[cm]?[jt]sx?$/i.test(file)) return;
+  if (file.startsWith("packages/ui-tokens/") && !/^packages\/ui-tokens\/tests\/.+\.test\.ts$/.test(file)) return;
   if (file.startsWith("tests/e2e/") && !/^tests\/e2e\/src\/.+\.spec\.ts$/.test(file)) return;
   if (file.startsWith("tools/") && !/^tools\/tests\/.+\.test\.ts$/.test(file)) return;
   if (file.startsWith("tests/api/") && !/^tests\/api\/src\/.+\.test\.ts$/.test(file)) return;
@@ -1400,17 +1405,14 @@ async function nextCommand(id, primaryFolder) {
 
   const reviewer = agentInvocation("sh-reviewer", {
     sessionId: randomUUID(),
-    prompt:
-      `sh-reviewer Проверь ${id}` +
-      (record.round && existsSync(join(worktree, "docs", `review-${id}.md`))
-        ? `. Это повторное ревью${record.reviewed_head ? ` после ${record.reviewed_head}` : ""}. Прочитай docs/review-${id}.md, проверь исправления, новые изменения и влияние на остальную ветку.`
-        : ""),
+    prompt: `sh-reviewer Проверь ${id}` + (record.round ? repeatReviewContext(record) : ""),
   });
   const reviewResult = runAgent(id, reviewer, {
     worktree,
     primaryFolder,
     role: "sh-reviewer",
   });
+  assertCurrent();
   saveReply(id, "reviewer", reviewResult.stdout);
   const reply = parseAgentReply(reviewResult);
   addTokens(id, "reviewer", reply.usage);
@@ -1462,6 +1464,24 @@ async function nextCommand(id, primaryFolder) {
 // ---------------------------------------------------------------------------------------------------------------
 // factory merge: ретро, статус Merged, squash-слияние, уборка и статистика токенов.
 
+function repeatReviewContext(record) {
+  const index = `docs/reviews/${record.id}.md`;
+  const dir = join(stateDir(), record.id);
+  const archives = existsSync(dir)
+    ? readdirSync(dir)
+        .filter((name) => /^\d+-reviewer\.json$/.test(name))
+        .sort((a, b) => Number.parseInt(a, 10) - Number.parseInt(b, 10))
+    : [];
+  return [
+    ` Это повторное ревью${record.reviewed_head ? ` после ${record.reviewed_head}` : ""}.`,
+    `Последний отчёт: docs/review-${record.id}.md. Ответы всех кругов в ${dir}: ${archives.join(", ")}.`,
+    existsSync(join(record.worktree, index)) ? `Указатель, включая отдельные ревью: ${index}.` : "",
+    "Сопоставь исходные пункты с текущими изменениями по правилам повторного ревью.",
+  ]
+    .filter(Boolean)
+    .join("\n");
+}
+
 function reviewHistory(record) {
   const dir = join(stateDir(), record.id);
   if (!existsSync(dir)) return [];
@@ -1491,10 +1511,12 @@ function commitMergeFiles(record, entry) {
   if (!/^status:/m.test(cardText)) throw new Error(`нет статуса в карточке ${record.id}`);
   const hadRetro = existsSync(retroPath);
   const retroText = hadRetro ? readFileSync(retroPath, "utf8") : "";
+  const nextCard = cardText.replace(/^status:[^\n]*/m, "status: Merged");
+  const nextRetro = `${retroText}${retroText && !retroText.endsWith("\n") ? "\n" : ""}${entry.trim()}\n`;
   mkdirSync(join(record.worktree, "docs"), { recursive: true });
   try {
-    writeFileSync(taskPath, cardText.replace(/^status:[^\n]*/m, "status: Merged"));
-    writeFileSync(retroPath, `${retroText}${retroText && !retroText.endsWith("\n") ? "\n" : ""}${entry.trim()}\n`);
+    writeFileSync(taskPath, nextCard);
+    writeFileSync(retroPath, nextRetro);
     git("add", "--", ...paths);
     git("commit", "--only", "-m", `chore(backlog): ${record.id} Merged и ретро`, "--", ...paths);
   } catch (error) {
@@ -1504,6 +1526,17 @@ function commitMergeFiles(record, entry) {
     else rmSync(retroPath, { force: true });
     throw error;
   }
+  const head = taskHead(record);
+  const changed = git("diff", "--name-only", "-z", record.approved_head, head).split("\0").filter(Boolean);
+  if (
+    git("rev-parse", `${head}^`).trim() !== record.approved_head ||
+    git("show", `${head}:${paths[0]}`) !== nextCard ||
+    git("show", `${head}:${paths[1]}`) !== nextRetro ||
+    changed.some((path) => !paths.includes(path))
+  ) {
+    throw new Error("коммит статуса и ретро отличается от ожидаемого; отправка отменена");
+  }
+  return head;
 }
 
 function prHead(record, url) {
@@ -1532,6 +1565,22 @@ function tokenTotals(tokens) {
     usage.reasoning += Number(part.reasoning) || 0;
   }
   return { ...usage, total: usage.input + usage.output };
+}
+
+function hasLocalSettings(worktree) {
+  const ignored = tryGit([
+    "-C",
+    worktree,
+    "ls-files",
+    "--others",
+    "--ignored",
+    "--exclude-standard",
+    "-z",
+    "--",
+    ":(glob)**/.env",
+    ":(glob)**/.env.*",
+  ]);
+  return !ignored.ok || Boolean(ignored.stdout);
 }
 
 async function mergeCommand(id, primaryFolder) {
@@ -1580,8 +1629,8 @@ async function mergeCommand(id, primaryFolder) {
       throw new Error("ретро не завершилось успешно; повтори factory merge");
     if (taskHead(record) !== record.approved_head || readState().tasks[id]?.approved_head !== record.approved_head)
       throw new Error("одобренная вершина изменилась во время ретро");
-    commitMergeFiles(record, retroReply.result);
-    updateTask(id, { merge_head: taskHead(record) });
+    const merged = commitMergeFiles(record, retroReply.result);
+    updateTask(id, { merge_head: merged });
   }
   const head = readState().tasks[id]?.merge_head;
   if (!head || head !== taskHead(record)) throw new Error("вершина изменилась после коммита фабрики");
@@ -1625,7 +1674,9 @@ async function mergeCommand(id, primaryFolder) {
     throw new Error("GitHub ещё не подтвердил слияние PR");
 
   // Уборка: worktree, ветка, основная папка на origin/main.
-  if (taskHead(record) === head) {
+  if (hasLocalSettings(worktree)) {
+    process.stdout.write("PR слит. Ветка и worktree сохранены вместе с локальными настройками.\n");
+  } else if (taskHead(record) === head) {
     const review = join(worktree, "docs", `review-${id}.md`);
     const last = reviewHistory(record).at(-1);
     if (last && existsSync(review) && readFileSync(review, "utf8") === `${last}\n`) rmSync(review);
@@ -1820,7 +1871,7 @@ async function dropCommand(id) {
   const { worktree, branch } = record;
   if (worktree && existsSync(worktree)) {
     const status = tryGit(["-C", worktree, "status", "--porcelain"]);
-    if (!status.ok || String(status.stdout).trim() !== "") {
+    if (!status.ok || String(status.stdout).trim() !== "" || hasLocalSettings(worktree)) {
       process.stdout.write(`Worktree ${worktree} не тронут: есть незакоммиченные изменения\n`);
     } else {
       const removed = tryGit(["worktree", "remove", worktree]);
@@ -2005,7 +2056,7 @@ async function main() {
   markDeadWorkers();
   if (command === undefined) return printSummary();
   if (command === "status") return statusCommand();
-  if (command === "drop") return dropCommand(target);
+  if (command === "drop") return withReviewLock(target, primaryFolder, dropCommand);
   if (command === "answer") return resumeCommand("answer", target, rest[1], primaryFolder, foreground);
   if (command === "continue") return resumeCommand("continue", target, "", primaryFolder, foreground);
 

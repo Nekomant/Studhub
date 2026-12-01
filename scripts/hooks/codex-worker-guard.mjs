@@ -4,7 +4,7 @@
 import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { matchesRule, WORKER_ALLOWED, WORKER_DISALLOWED } from "../lib/factory-tools.mjs";
-import { checkCommand } from "./verifier-bash-guard.mjs";
+import { checkCommand, tokenize } from "./verifier-bash-guard.mjs";
 
 const role = process.env.STUDHUB_FACTORY_ROLE;
 if (!["sh-worker", "sh-verifier", "sh-red-tests"].includes(role)) process.exit(0);
@@ -38,9 +38,32 @@ if (role === "sh-verifier") {
   if (reason) deny(reason);
   process.exit(0);
 }
+const cwd = input.cwd ?? process.cwd();
+const publicEnv = new Set([".env.example", ".env.prod.example", ".env.telegram.example", ".env.backup.example"]);
+function protectedFile(path) {
+  const name = basename(path).toLowerCase();
+  return (
+    name.endsWith(".pem") ||
+    name.startsWith("id_rsa") ||
+    ((name === ".env" || name.startsWith(".env.")) && !publicEnv.has(name))
+  );
+}
+
 if (shell) {
   const command = arg.command ?? arg.cmd;
   if (typeof command !== "string" || /[\r\n;&|<>`$()]/.test(command)) deny("Составные команды воркеру запрещены");
+  const parsed = tokenize(command);
+  if (parsed.reason || parsed.segments?.length !== 1) deny("Не удалось проверить команду воркера");
+  const [name, ...words] = parsed.segments[0];
+  const readsFile = ["head", "tail", "wc"].includes(name);
+  for (const word of words) {
+    if (protectedFile(word) || (readsFile && /[*?[~{}]/.test(word))) deny("Чтение закрытых файлов запрещено");
+    if (readsFile && !word.startsWith("-")) {
+      const file = resolve(cwd, word);
+      if (lstatSync(file, { throwIfNoEntry: false }) && protectedFile(realpathSync(file)))
+        deny("Чтение закрытых файлов запрещено");
+    }
+  }
   const allowed = WORKER_ALLOWED.filter(
     (rule) => !/^Bash\((?:backlog|git (?:add|commit|push|switch|branch|fetch|mv|rm|restore))/.test(rule),
   );
@@ -51,7 +74,6 @@ if (shell) {
     deny("Команда не входит в права воркера фабрики");
 } else if (["apply_patch", "Edit", "Write"].includes(tool)) {
   const root = realpathSync(process.env.STUDHUB_FACTORY_WORKTREE ?? process.cwd());
-  const cwd = input.cwd ?? process.cwd();
   function canonical(path) {
     if (lstatSync(path, { throwIfNoEntry: false })) return realpathSync(path);
     return join(canonical(dirname(path)), basename(path));
@@ -76,7 +98,7 @@ if (shell) {
           name.startsWith("../") ||
           isAbsolute(name) ||
           /^(?:backlog|\.git|\.codex|scripts\/hooks)(?:\/|$)/i.test(name) ||
-          /(?:^|\/)(?:\.env(?:\..*)?|id_rsa[^/]*|[^/]*\.pem)$/i.test(name) ||
+          protectedFile(name) ||
           name === "scripts/lib/factory-tools.mjs"
         )
           deny("Путь находится вне разрешённой области задачи");

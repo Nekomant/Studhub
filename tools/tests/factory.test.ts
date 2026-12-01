@@ -179,6 +179,9 @@ if (red && !env.FAKE_CODEX_SKIP_RED_COMMIT) {
 if (role === "sh-worker" && env.FAKE_CODEX_WRITE_IMPLEMENTATION) {
   fs.writeFileSync("implementation.ts", "export const ready = true;");
 }
+if (role === "sh-reviewer" && env.FAKE_ADVANCE_DURING_REVIEW) {
+  childProcess.execFileSync("git", ["commit", "--allow-empty", "-qm", "правка владельца"]);
+}
 const text = red ? "готово" : (env.FAKE_CODEX_RESULT ?? (role === "sh-worker" ? "СТОП " + id + ": заглушка" : role === "sh-retro" ? "## " + id + " ретро\\nИтог: кругов 1" : "чисто"));
 const sessionId = args.includes("resume") ? args.at(-2) : require("node:crypto").randomUUID();
 const events = [
@@ -1071,7 +1074,7 @@ function prepared(s: Scenario, id = "SH-901", title = TITLE_FABRIKA, branch = BR
   git(s.work, "worktree", "add", "-q", "--no-track", "-b", branch, worktree, "origin/main");
   const result = nodeEvalAll(
     s.work,
-    `m.createTask(${JSON.stringify(id)}, { title: ${JSON.stringify(title)}, branch: ${JSON.stringify(branch)}, worktree: ${JSON.stringify(worktree)}, reason: "ветка и worktree готовы", red_tests_pending: false${fields} });`,
+    `m.createTask(${JSON.stringify(id)}, { title: ${JSON.stringify(title)}, branch: ${JSON.stringify(branch)}, worktree: ${JSON.stringify(worktree)}, reason: "ветка и worktree готовы", red_tests_pending: false, red_card_base: ${JSON.stringify(git(worktree, "rev-parse", "HEAD"))}${fields} });`,
   );
   if (result.code !== 0) throw new Error(result.err);
   return { worktree, branch };
@@ -3299,6 +3302,28 @@ describe("factory: ready запускает sh-red-tests (SH-108)", () => {
     expect(codexCalls(s).at(-1)?.args.at(-1)).toContain("первый вариант");
   });
 
+  it.each(["исчезнувший коммит", "несобираемый тест ui-tokens"])(
+    "[SH-108 AC-10] заново проверяет красный этап: %s",
+    (reason) => {
+      const s = happy();
+      const { worktree } = prepared(s);
+      const base = git(worktree, "rev-parse", "HEAD");
+      const path = reason === "исчезнувший коммит" ? "tools/tests/old.test.ts" : "packages/ui-tokens/src/old.test.ts";
+      commitFiles(worktree, { [path]: "it('[SH-901 AC-1, AC-2] old', () => {});" }, "старый красный коммит");
+      const saved = git(worktree, "rev-parse", "HEAD");
+      if (reason === "исчезнувший коммит") git(worktree, "reset", "--keep", base);
+      const fields = {
+        stage: "ошибка",
+        red_card_base: reason === "исчезнувший коммит" ? saved : null,
+        red_tests_pending: false,
+      };
+      expect(nodeEval(s.work, `m.updateTask("SH-901", ${JSON.stringify(fields)})`).code).toBe(0);
+      const result = runFactory(s, s.work, ["continue", "SH-901", "--foreground"]);
+      expect(result.code, result.out).toBe(0);
+      expect(codexCalls(s).map((call) => call.role)).toEqual(["sh-red-tests", "sh-worker"]);
+    },
+  );
+
   it("[SH-108 AC-1] метки в комментарии не заменяют тесты", () => {
     const s = makeRepo([{ id: "SH-901", title: TITLE_FABRIKA }]);
     const failed = runFactory(s, s.work, ["ready", "SH-901", "--foreground"], {
@@ -3637,6 +3662,64 @@ describe("factory: merge (SH-107)", () => {
     expect(code).toBe(1);
     expect(out).toContain("вершина PR изменилась");
     expect(calls).not.toContain("gh pr merge");
+  });
+
+  it("[SH-108 AC-6] сохраняет игнорируемые локальные настройки после слияния", () => {
+    const s = happy();
+    const { worktree } = taskInWork(s, { prUrl: "https://github.com/x/y/pull/1" });
+    const settings = join(worktree, ".env.local");
+    const exclude = git(worktree, "rev-parse", "--path-format=absolute", "--git-path", "info/exclude");
+    writeFileSync(exclude, "\n.env.local\n", { flag: "a" });
+    writeFileSync(settings, "TEST_SETTING=fixture");
+    const result = runFactory(s, s.work, ["merge", "SH-901"]);
+    expect(result.code, result.out).toBe(0);
+    expect(readFileSync(settings, "utf8")).toBe("TEST_SETTING=fixture");
+    expect(branchesOf(s.work)).toContain(BRANCH_901);
+  });
+
+  it("[SH-108 AC-6] сохраняет задачу при drop во время работы next", async () => {
+    const s = happy();
+    const { worktree } = prepared(s);
+    const dir = join(s.stateDir, "SH-901");
+    mkdirSync(dir, { recursive: true });
+    const { processStartedAt } = await factoryModule();
+    writeFileSync(
+      join(dir, "review-process.json"),
+      JSON.stringify({ pid: process.pid, pid_started_at: processStartedAt(process.pid) }),
+    );
+    const result = runFactory(s, s.work, ["drop", "SH-901"], { input: "y\n" });
+    expect(result.code).toBe(1);
+    expect(result.out).toContain("уже выполняются");
+    expect(readTasks(s)["SH-901"]).toBeDefined();
+    expect(existsSync(worktree)).toBe(true);
+  });
+
+  it("[SH-108 AC-6] отклоняет вердикт после смены HEAD", () => {
+    const s = happy();
+    const { worktree } = taskInWork(s);
+    const result = runFactory(s, s.work, ["next", "SH-901"], {
+      env: { FAKE_ADVANCE_DURING_REVIEW: "1", FAKE_CODEX_RESULT: "блокирует: 1\nблокирует: к предыдущей версии" },
+    });
+    expect(result.code).toBe(1);
+    expect(readTasks(s)["SH-901"]?.reason).not.toBe("блокирует");
+    expect(existsSync(join(worktree, "docs/review-SH-901.md"))).toBe(false);
+  });
+
+  it("[SH-108 AC-6] отказывается отправлять посторонний коммит, появившийся при фиксации ретро", () => {
+    const s = happy();
+    const { worktree } = taskInWork(s, { prUrl: "https://github.com/x/y/pull/1" });
+    const hooks = join(s.base, "hooks");
+    mkdirSync(hooks);
+    git(worktree, "config", "core.hooksPath", hooks);
+    writeFileSync(
+      join(hooks, "post-commit"),
+      '#!/bin/sh\nnew=$(git commit-tree "HEAD^{tree}" -p HEAD -m "работа владельца") && git update-ref HEAD "$new"\n',
+      { mode: 0o755 },
+    );
+    const result = runFactory(s, s.work, ["merge", "SH-901"]);
+    expect(result.code).toBe(1);
+    expect(result.calls).not.toContain("gh pr merge");
+    expect(git(worktree, "log", "-1", "--format=%s")).toBe("работа владельца");
   });
 
   it("[SH-108 AC-6] сохраняет черновики владельца и включает в ретро предыдущие круги", () => {
