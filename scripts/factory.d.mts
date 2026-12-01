@@ -15,7 +15,11 @@ export type WorkerReplyInput = {
 
 export function slugify(title: string): string;
 export function parseWorkerReply(input: WorkerReplyInput): WorkerReply;
-export function applyWorkerReply(id: string, reply: WorkerReply): Record<string, unknown>;
+export function applyWorkerReply(
+  id: string,
+  reply: WorkerReply,
+  fields?: Record<string, unknown>,
+): Record<string, unknown>;
 export function saveReply(id: string, role: string, stdout: string): string;
 export function isAlive(record: { pid?: number | null; pid_started_at?: string } | null | undefined): boolean;
 export function processStartedAt(pid: number): string;

@@ -3,7 +3,7 @@
 // хуки Codex не являются полной границей безопасности для каждого инструмента.
 import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
-import { fileVersion, headVersion, savedVersions, saveVersion } from "../lib/factory-drafts.mjs";
+import { readState } from "../lib/factory-state.mjs";
 import { matchesRule, WORKER_ALLOWED, WORKER_DISALLOWED } from "../lib/factory-tools.mjs";
 import { checkCommand, tokenize } from "./verifier-bash-guard.mjs";
 
@@ -87,8 +87,10 @@ if (shell) {
         )
       : [arg.file_path ?? arg.path];
   if (!files.length) deny("Не удалось определить пути правки");
-  const dir = process.env.STUDHUB_FACTORY_DRAFT_DIR;
-  const versions = dir ? savedVersions(dir) : new Map();
+  const id = process.env.STUDHUB_FACTORY_TASK_ID;
+  const baseline = readState(root).tasks[id]?.agent_baseline;
+  if (!baseline) deny("Фабрика не сохранила исходное состояние worktree");
+  const protectedPaths = baseline.excluded.map(([name]) => name);
   for (const file of files) {
     if (typeof file !== "string" || !file.trim()) deny("Не указан путь файла");
     try {
@@ -102,16 +104,10 @@ if (shell) {
           isAbsolute(name) ||
           /^(?:backlog|\.git|\.codex|scripts\/hooks)(?:\/|$)/i.test(name) ||
           protectedFile(name) ||
-          name === "scripts/lib/factory-tools.mjs"
+          name === "scripts/lib/factory-tools.mjs" ||
+          protectedPaths.some((file) => file === name || file.startsWith(`${name}/`) || name.startsWith(`${file}/`))
         )
           deny("Путь находится вне разрешённой области задачи");
-      }
-      if (dir) {
-        const name = relative(root, absolute);
-        const actual = fileVersion(root, name);
-        if (input.hook_event_name === "PostToolUse") saveVersion(dir, name, actual);
-        else if (actual !== (versions.has(name) ? versions.get(name) : headVersion(root, name)))
-          deny("После предыдущей правки файл изменился вне воркера");
       }
     } catch {
       deny("Не удалось проверить путь файла");

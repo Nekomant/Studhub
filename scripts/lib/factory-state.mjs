@@ -92,15 +92,15 @@ export function stateDir(cwd = process.cwd()) {
   return dir;
 }
 
-const stateFile = () => join(stateDir(), "state.json");
+const stateFile = (cwd) => join(stateDir(cwd), "state.json");
 const lockDir = () => join(stateDir(), "state.lock");
 
 export const emptyState = () => ({ tasks: {} });
 
 // Состояние без блокировки: запись атомарная, читатель видит либо старый файл, либо новый.
-export function readState() {
+export function readState(cwd) {
   try {
-    const parsed = JSON.parse(readFileSync(stateFile(), "utf8"));
+    const parsed = JSON.parse(readFileSync(stateFile(cwd), "utf8"));
     return { ...emptyState(), ...parsed, tasks: parsed.tasks ?? {} };
   } catch (error) {
     if (error.code === "ENOENT") return emptyState();

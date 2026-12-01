@@ -174,7 +174,7 @@ function patch(file,content) {
     })});
     if (result && JSON.parse(result).hookSpecificOutput?.permissionDecision === "deny") throw Error(result);
   }
-  event("PreToolUse"); fs.writeFileSync(file,content); event("PostToolUse");
+  event("PreToolUse"); fs.writeFileSync(file,content);
 }
 const prompt = args.at(-1);
 const role = /Роль: (sh-[a-z-]+)\\./.exec(prompt)?.[1];
@@ -204,8 +204,20 @@ if (red && !env.FAKE_CODEX_SKIP_RED_COMMIT) {
     : selected.join("\\n"));
 }
 if (role === "sh-worker" && env.FAKE_CODEX_WRITE_IMPLEMENTATION) {
-  patch("implementation.ts", "export const ready = true;");
-  if (env.FAKE_OWNER_EDIT) fs.appendFileSync("implementation.ts", " // правка владельца");
+  patch("implementation.ts", env.FAKE_FORMAT_AND_GEN ? "export const ready=true" : "export const ready = true;");
+  if (env.FAKE_FORMAT_AND_GEN) {
+    childProcess.execFileSync(env.FAKE_BIOME, ["format", "--write", "implementation.ts"]);
+    if (env.FAKE_OPENAPI_SCRIPT) {
+      childProcess.execFileSync(process.execPath, [env.FAKE_OPENAPI_SCRIPT]);
+    }
+    childProcess.execFileSync(process.execPath, [
+      env.FAKE_CLIENT_GENERATOR, "--spec", "apps/api/openapi.json", "--out", "packages/client-core/src/api/schema.ts",
+    ]);
+    if (env.FAKE_CORRUPT_GENERATED) fs.appendFileSync("packages/client-core/src/api/schema.ts", "// не из генератора");
+  }
+  if (env.FAKE_REWRITE_DRAFT) {
+    childProcess.execFileSync(env.FAKE_BIOME, ["format", "--write", env.FAKE_REWRITE_DRAFT]);
+  }
   if (env.FAKE_OWNER_FILE) fs.writeFileSync(env.FAKE_OWNER_FILE,"черновик владельца");
 }
 if (role === "sh-reviewer" && env.FAKE_ADVANCE_DURING_REVIEW) {
@@ -1103,7 +1115,7 @@ function prepared(s: Scenario, id = "SH-901", title = TITLE_FABRIKA, branch = BR
   git(s.work, "worktree", "add", "-q", "--no-track", "-b", branch, worktree, "origin/main");
   const result = nodeEvalAll(
     s.work,
-    `m.createTask(${JSON.stringify(id)}, { title: ${JSON.stringify(title)}, branch: ${JSON.stringify(branch)}, worktree: ${JSON.stringify(worktree)}, reason: "ветка и worktree готовы", red_tests_pending: false, red_card_base: ${JSON.stringify(git(worktree, "rev-parse", "HEAD"))}${fields} });`,
+    `m.createTask(${JSON.stringify(id)}, { title: ${JSON.stringify(title)}, branch: ${JSON.stringify(branch)}, worktree: ${JSON.stringify(worktree)}, reason: "ветка и worktree готовы", red_tests_pending: false, red_check_version: 1, red_card_base: ${JSON.stringify(git(worktree, "rev-parse", "HEAD"))}${fields} });`,
   );
   if (result.code !== 0) throw new Error(result.err);
   return { worktree, branch };
@@ -3182,6 +3194,188 @@ describe("factory-tools: agentInvocation sh-red-tests (SH-108)", () => {
   });
 });
 
+describe.each(["pro", "flash"])("factory: приём результата (%s)", (model) => {
+  const resultEnv = { FAKE_CODEX_RESULT: "ГОТОВО SH-901", FAKE_CODEX_WRITE_IMPLEMENTATION: "1" };
+  const makeTask = () => makeRepo([{ id: "SH-901", title: TITLE_FABRIKA, model }]);
+
+  it("[SH-108 AC-1] пропускает красный этап, если критерии проверяются вручную", () => {
+    const s = makeRepo([{ id: "SH-901", title: TITLE_FABRIKA, model, testLevel: "Ручная" }]);
+    const result = runFactory(s, s.work, ["ready", "SH-901", "--foreground"], { env: resultEnv });
+    const record = readTasks(s)["SH-901"];
+    const worktree = record?.worktree as string;
+    expect(record?.stage, result.out).toBe("готово");
+    expect(codexCalls(s).map((call) => call.role)).toEqual(["sh-worker"]);
+    expect(git(worktree, "log", "--format=%s", "origin/main..HEAD")).toBe("feat(task): SH-901 реализация");
+    expect(git(worktree, "show", "HEAD:implementation.ts")).toBe("export const ready = true;");
+  });
+
+  it("[SH-108 AC-1] коммитит форматирование и генерацию, оставляет посторонние файлы", () => {
+    const s = makeTask();
+    const { worktree } = prepared(s);
+    const schema = "packages/client-core/src/api/schema.ts";
+    const generator = "packages/client-core/scripts";
+    const spec = JSON.stringify({ openapi: "3.1.0", info: { title: "Test", version: "1" }, paths: {} });
+    commitFiles(worktree, { [schema]: "", "apps/api/openapi.json": spec }, "исходная схема");
+    symlinkSync(join(repoRoot, generator), join(worktree, generator));
+    git(worktree, "add", "--", generator);
+    git(worktree, "commit", "-qm", "подключить генератор к фикстуре");
+    const draft = "backlog/tasks/sh-902 - черновик.md";
+    const report = "docs/review-SH-901.md";
+    mkdirSync(join(worktree, "docs"));
+    writeFileSync(join(worktree, draft), "черновик владельца");
+    writeFileSync(join(worktree, report), "локальный отчёт");
+
+    const result = runFactory(s, s.work, ["run", "SH-901", "--foreground"], {
+      env: {
+        ...resultEnv,
+        FAKE_FORMAT_AND_GEN: "1",
+        FAKE_BIOME: join(repoRoot, "node_modules/.bin/biome"),
+        FAKE_CLIENT_GENERATOR: join(repoRoot, generator, "gen-client.mjs"),
+      },
+    });
+    expect(result.code, result.out).toBe(0);
+    expect(readTasks(s)["SH-901"]?.stage, result.out).toBe("готово");
+    expect(git(worktree, "show", "HEAD:implementation.ts")).toBe("export const ready = true;");
+    expect(git(worktree, "show", "HEAD:" + schema)).toContain("pnpm gen:client");
+    expect(git(worktree, "diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD").split("\n")).toEqual([
+      "implementation.ts",
+      schema,
+    ]);
+    expect(readFileSync(join(worktree, draft), "utf8")).toBe("черновик владельца");
+    expect(readFileSync(join(worktree, report), "utf8")).toBe("локальный отчёт");
+    expect(git(worktree, "diff", "--cached", "--name-only")).toBe("");
+  }, 30_000);
+
+  it("[SH-108 AC-10] передаёт сохранённый ответ после сбоя запуска Codex", () => {
+    const s = makeTask();
+    const { worktree } = prepared(s);
+    const draft = "backlog/tasks/sh-902 - черновик.md";
+    writeFileSync(join(worktree, draft), "черновик владельца");
+    runFactory(s, s.work, ["run", "SH-901", "--foreground"], {
+      env: { ...resultEnv, FAKE_CODEX_RESULT: STOP_TEXT },
+    });
+    expect(readTasks(s)["SH-901"]?.stage).toBe("стоп");
+    expect(git(worktree, "ls-tree", "HEAD", "--", "implementation.ts")).toBe("");
+    runFactory(s, s.work, ["answer", "SH-901", "первый вариант", "--foreground"], {
+      env: { FAKE_UNTRUSTED_HOOK: "1" },
+    });
+    expect(readTasks(s)["SH-901"]?.reason).toContain("Codex не подтвердил");
+    runFactory(s, s.work, ["continue", "SH-901", "--foreground"], {
+      env: { FAKE_CODEX_RESULT: resultEnv.FAKE_CODEX_RESULT },
+    });
+    expect(codexCalls(s).at(-1)?.args.at(-1)).toContain("Ответ владельца: первый вариант");
+    expect(readTasks(s)["SH-901"]?.stage).toBe("готово");
+    expect(git(worktree, "show", "HEAD:implementation.ts")).toBe("export const ready = true;");
+    expect(readFileSync(join(worktree, draft), "utf8")).toBe("черновик владельца");
+  });
+
+  it("[SH-108 AC-10] ждёт старый Codex после остановки фабрики на красном этапе", async () => {
+    const s = makeTask();
+    const gate = join(s.base, "red-gate");
+    const ready = spawn(process.execPath, [script, "ready", "SH-901", "--foreground"], {
+      cwd: s.work,
+      stdio: "ignore",
+      env: {
+        ...process.env,
+        ...resultEnv,
+        PATH: `${fakeBin}:${process.env.PATH}`,
+        FAKE_LOG: s.log,
+        FAKE_CODEX_RED_GATE: gate,
+      },
+    });
+    const exited = new Promise((resolve) => ready.once("exit", resolve));
+    try {
+      expect(waitUntil(() => existsSync(gate + ".started"))).toBe(true);
+      const record = readTasks(s)["SH-901"];
+      const worktree = record?.worktree as string;
+      const agent = record?.agent_process as { pid: number; pid_started_at: string };
+      expect(agent.pid_started_at).toBeTruthy();
+      expect(ready.kill("SIGKILL")).toBe(true);
+      await exited;
+
+      const refusal = runFactory(s, s.work, ["continue", "SH-901", "--foreground"], { settle: false });
+      expect(refusal.code, refusal.out).toBe(1);
+      expect(refusal.out).toContain("Codex ещё выполняется");
+      expect(refusal.out).toContain("Уточни у владельца, как поступить");
+      expect(codexCalls(s)).toHaveLength(0);
+      expect(git(worktree, "rev-list", "--count", "origin/main..HEAD")).toBe("0");
+
+      writeFileSync(gate, "");
+      const { isAlive } = await factoryModule();
+      expect(waitUntil(() => !isAlive(agent))).toBe(true);
+      const retry = runFactory(s, s.work, ["continue", "SH-901", "--foreground"], { env: resultEnv });
+      expect(readTasks(s)["SH-901"]?.stage, retry.out).toBe("готово");
+      expect(codexCalls(s).map((call) => call.role)).toEqual(["sh-red-tests", "sh-worker"]);
+      expect(git(worktree, "show", "HEAD^:tools/tests/generated.test.ts")).toContain("[SH-901 AC-2]");
+      expect(git(worktree, "show", "HEAD:implementation.ts")).toBe("export const ready = true;");
+    } finally {
+      writeFileSync(gate, "");
+      if (ready.exitCode === null && ready.signalCode === null) ready.kill();
+      await exited;
+    }
+  }, 30_000);
+
+  it.each([
+    { hook: "pre-commit", phase: "красные тесты" },
+    { hook: "post-commit", phase: "красные тесты" },
+    { hook: "pre-commit", phase: "реализация" },
+    { hook: "post-commit", phase: "реализация" },
+  ])(
+    "[SH-108 AC-10] continue восстанавливает $phase после остановки на $hook",
+    ({ hook, phase }) => {
+      const s = makeTask();
+      const hooks = join(s.base, "hooks");
+      mkdirSync(hooks);
+      git(s.work, "config", "core.hooksPath", hooks);
+      const red = phase === "красные тесты";
+      const before = hook === "pre-commit";
+      const file = red ? "tools/tests/generated.test.ts" : "implementation.ts";
+      const marker = red ? "test(tools): SH-901 тесты по критериям приёмки" : "feat(task): SH-901 реализация";
+      const condition = before
+        ? `git diff --cached --name-only -- '${file}' | grep -q .`
+        : `test "$(git log -1 --format=%s)" = '${marker}'`;
+      const hookFile = join(hooks, hook);
+      writeFileSync(
+        hookFile,
+        `#!/bin/sh
+if ${condition}; then
+  node -e 'const task = require(process.env.FAKE_FACTORY_STATE).tasks["SH-901"]; process.kill(task.pid, "SIGKILL")'
+  exit 1
+fi
+`,
+        { mode: 0o755 },
+      );
+      const run = runFactory(s, s.work, ["ready", "SH-901", "--foreground"], {
+        env: { ...resultEnv, FAKE_FACTORY_STATE: stateFileOf(s) },
+        settle: false,
+      });
+      expect(run.code, run.out).toBeNull();
+      const record = readTasks(s)["SH-901"];
+      const worktree = record?.worktree as string;
+      const commits = () =>
+        git(worktree, "log", "--reverse", "--format=%s", "origin/main..HEAD").split("\n").filter(Boolean);
+      expect(commits()).toHaveLength((red ? 0 : 1) + (before ? 0 : 1));
+      expect(existsSync(join(worktree, file))).toBe(true);
+      const committedHead = git(worktree, "rev-parse", "HEAD");
+      expect(codexCalls(s).map((call) => call.role)).toEqual(red ? ["sh-red-tests"] : ["sh-red-tests", "sh-worker"]);
+
+      rmSync(hookFile);
+      const retry = runFactory(s, s.work, ["continue", "SH-901", "--foreground"], {
+        env: { ...resultEnv, FAKE_CODEX_SKIP_RED_COMMIT: "1" },
+      });
+      expect(retry.code, retry.out).toBe(0);
+      expect(readTasks(s)["SH-901"]?.stage, retry.out).toBe("готово");
+      expect(codexCalls(s).map((call) => call.role)).toEqual(red ? ["sh-worker"] : []);
+      expect(commits()).toEqual(["test(tools): SH-901 тесты по критериям приёмки", "feat(task): SH-901 реализация"]);
+      expect(git(worktree, "show", "HEAD^:tools/tests/generated.test.ts")).toContain("[SH-901 AC-2]");
+      expect(git(worktree, "show", "HEAD:implementation.ts")).toBe("export const ready = true;");
+      expect(git(worktree, "status", "--short")).toBe("");
+      if (!before) expect(git(worktree, "rev-parse", red ? "HEAD^" : "HEAD")).toBe(committedHead);
+    },
+    20_000,
+  );
+});
+
 describe("factory: ready запускает sh-red-tests (SH-108)", () => {
   it("[SH-108 AC-1] после подготовки ветки запускает sh-red-tests один раз, flash, с кластером критериев", () => {
     const s = makeRepo([{ id: "SH-901", title: TITLE_FABRIKA, model: "flash" }]);
@@ -3266,76 +3460,82 @@ describe("factory: ready запускает sh-red-tests (SH-108)", () => {
     ]);
   }, 20_000);
 
-  it("[SH-108 AC-10] фабрика принимает результат генератора и сохраняет посторонний черновик", () => {
+  it("[SH-108 AC-10] принимает результаты обоих генераторов через factory continue", () => {
     const s = happy();
     const { worktree } = prepared(s);
     const schema = "packages/client-core/src/api/schema.ts";
     const spec = "apps/api/openapi.json";
     const scripts = "packages/client-core/scripts";
-    const routes = "apps/api/src";
+    const source = "apps/api/src";
     const original = JSON.stringify({ openapi: "3.1.0", info: { title: "Test", version: "1" }, paths: {} });
     commitFiles(worktree, { [schema]: "", [spec]: original }, "исходная схема");
+    const openapiScript = join(source, "gen-openapi.ts");
+    mkdirSync(join(worktree, source));
+    writeFileSync(join(worktree, openapiScript), readFileSync(join(repoRoot, openapiScript)));
+    symlinkSync(join(repoRoot, source, "openapi.ts"), join(worktree, source, "openapi.ts"));
     symlinkSync(join(repoRoot, scripts), join(worktree, scripts));
-    symlinkSync(join(repoRoot, routes), join(worktree, routes));
-    git(worktree, "add", "--", scripts, routes);
+    git(worktree, "add", "--", scripts, source);
     git(worktree, "commit", "-qm", "подключить генераторы к фикстуре");
 
-    const record = JSON.stringify({ id: "SH-901", worktree, branch: BRANCH_901 });
     const head = git(worktree, "rev-parse", "HEAD");
-    const commit = () =>
-      nodeEvalAll(
-        worktree,
-        `f.commitAgentChanges(${record}, ${JSON.stringify(head)}, "feat(task): SH-901 обновить клиент", undefined, false, ["implementation.ts"])`,
-      );
-    const run = (args: string[]) => {
-      const result = spawnSync(process.execPath, args, { cwd: worktree, encoding: "utf8" });
-      expect(result.status, result.stderr).toBe(0);
+    const env = {
+      FAKE_CODEX_WRITE_IMPLEMENTATION: "1",
+      FAKE_CODEX_RESULT: "ГОТОВО SH-901",
+      FAKE_FORMAT_AND_GEN: "1",
+      FAKE_BIOME: join(repoRoot, "node_modules/.bin/biome"),
+      FAKE_CLIENT_GENERATOR: join(repoRoot, scripts, "gen-client.mjs"),
+      FAKE_OPENAPI_SCRIPT: openapiScript,
     };
-    writeFileSync(join(worktree, "implementation.ts"), "export const version = 2;");
-    // Источники доступны по ссылкам: явные --spec и --out направляют вывод в репозиторий фикстуры.
-    const realApi = readFileSync(join(repoRoot, spec));
-    writeFileSync(join(worktree, spec), realApi);
-    run([join(repoRoot, scripts, "gen-client.mjs"), "--spec", spec, "--out", schema]);
-    const generated = readFileSync(join(worktree, schema), "utf8");
-    expect(generated).toContain("pnpm gen:client");
-    writeFileSync(join(worktree, schema), generated + "// ручная правка\n");
-    expect(commit().err).toContain(schema);
-    expect(readFileSync(join(worktree, schema), "utf8")).toContain("// ручная правка");
-
-    writeFileSync(join(worktree, schema), generated);
-    writeFileSync(join(worktree, "draft.md"), "черновик владельца");
-    expect(commit().err).toContain("draft.md");
+    runFactory(s, s.work, ["run", "SH-901", "--foreground"], { env: { ...env, FAKE_CORRUPT_GENERATED: "1" } });
+    expect(readTasks(s)["SH-901"]?.reason).toContain(`файл ${schema} отличается от результата генератора`);
+    expect(readFileSync(join(worktree, schema), "utf8")).toContain("// не из генератора");
     expect(git(worktree, "rev-parse", "HEAD")).toBe(head);
     expect(git(worktree, "diff", "--cached", "--name-only")).toBe("");
-    expect(readFileSync(join(worktree, "draft.md"), "utf8")).toBe("черновик владельца");
-    rmSync(join(worktree, "draft.md"));
 
-    const result = commit();
-    expect(result.code, result.err).toBe(0);
-    expect(git(worktree, "diff", "--name-only", head, "HEAD").split("\n").sort()).toEqual(
-      [spec, "implementation.ts", schema].sort(),
-    );
+    const result = runFactory(s, s.work, ["continue", "SH-901", "--foreground"], { env });
+    expect(readTasks(s)["SH-901"]?.stage, result.out).toBe("готово");
+    expect(git(worktree, "diff", "--name-only", head, "HEAD").split("\n")).toEqual([spec, "implementation.ts", schema]);
+    expect(git(worktree, "show", "HEAD:" + spec)).toBe(readFileSync(join(repoRoot, spec), "utf8").trim());
+    expect(git(worktree, "show", "HEAD:" + schema)).toContain("pnpm gen:client");
+    expect(git(worktree, "show", "HEAD:" + schema)).not.toContain("// не из генератора");
   }, 30_000);
 
-  it("[SH-108 AC-10] сохраняет ручную правку в том же файле после патча", () => {
+  it("[SH-108 AC-10] сохраняет исходную версию черновика, если его задел форматтер", () => {
     const s = happy();
     const { worktree } = prepared(s);
+    const file = "draft.ts";
+    const original = "export const draft=true";
+    writeFileSync(join(worktree, file), original);
     const head = git(worktree, "rev-parse", "HEAD");
+    const version = git(worktree, "hash-object", "--no-filters", file);
     runFactory(s, s.work, ["run", "SH-901", "--foreground"], {
-      env: { FAKE_CODEX_WRITE_IMPLEMENTATION: "1", FAKE_OWNER_EDIT: "1", FAKE_CODEX_RESULT: "ГОТОВО SH-901" },
+      env: {
+        FAKE_CODEX_WRITE_IMPLEMENTATION: "1",
+        FAKE_CODEX_RESULT: "ГОТОВО SH-901",
+        FAKE_REWRITE_DRAFT: file,
+        FAKE_BIOME: join(repoRoot, "node_modules/.bin/biome"),
+      },
     });
-    expect(readTasks(s)["SH-901"]?.reason).toContain("после правки агента");
+    expect(readTasks(s)["SH-901"]?.reason).toContain(`изменился исходный черновик ${file}`);
     expect(git(worktree, "rev-parse", "HEAD")).toBe(head);
-    expect(readFileSync(join(worktree, "implementation.ts"), "utf8")).toContain("правка владельца");
+    expect(git(worktree, "cat-file", "blob", version)).toBe(original);
+    expect(readFileSync(join(worktree, "implementation.ts"), "utf8")).toBe("export const ready = true;");
+    writeFileSync(join(worktree, file), original);
+
+    runFactory(s, s.work, ["continue", "SH-901", "--foreground"], { env: { FAKE_CODEX_RESULT: "ГОТОВО SH-901" } });
+    expect(readTasks(s)["SH-901"]?.stage).toBe("готово");
+    expect(git(worktree, "diff", "--name-only", head, "HEAD")).toBe("implementation.ts");
+    expect(readFileSync(join(worktree, file), "utf8")).toBe(original);
   });
 
-  it.each(["owner.md", "backlog/owner.md"])("[SH-108 AC-10] continue после переноса чужого файла %s", (file) => {
+  it("[SH-108 AC-10] останавливается при новой правке backlog/ и продолжает после её устранения", () => {
     const s = happy();
     const { worktree } = prepared(s);
+    const file = "backlog/owner.md";
     runFactory(s, s.work, ["run", "SH-901", "--foreground"], {
       env: { FAKE_CODEX_WRITE_IMPLEMENTATION: "1", FAKE_OWNER_FILE: file, FAKE_CODEX_RESULT: "ГОТОВО SH-901" },
     });
-    expect(readTasks(s)["SH-901"]?.stage).toBe("ошибка");
+    expect(readTasks(s)["SH-901"]?.reason).toContain("агент изменил backlog/");
     expect(readFileSync(join(worktree, file), "utf8")).toBe("черновик владельца");
     rmSync(join(worktree, file));
     runFactory(s, s.work, ["continue", "SH-901", "--foreground"], { env: { FAKE_CODEX_RESULT: "ГОТОВО SH-901" } });
@@ -3412,7 +3612,7 @@ describe("factory: ready запускает sh-red-tests (SH-108)", () => {
     expect(codexCalls(s).at(-1)?.args.at(-1)).toContain("первый вариант");
   });
 
-  it.each(["исчезнувший коммит", "несобираемый тест ui-tokens"])(
+  it.each(["исчезнувший коммит", "несобираемый тест ui-tokens", "отметка прежней фабрики"])(
     "[SH-108 AC-10] заново проверяет красный этап: %s",
     (reason) => {
       const s = happy();
@@ -3424,7 +3624,8 @@ describe("factory: ready запускает sh-red-tests (SH-108)", () => {
       if (reason === "исчезнувший коммит") git(worktree, "reset", "--keep", base);
       const fields = {
         stage: "ошибка",
-        red_card_base: reason === "исчезнувший коммит" ? saved : null,
+        red_card_base: reason === "несобираемый тест ui-tokens" ? null : saved,
+        ...(reason === "отметка прежней фабрики" ? { red_check_version: null } : {}),
         red_tests_pending: false,
       };
       expect(nodeEval(s.work, `m.updateTask("SH-901", ${JSON.stringify(fields)})`).code).toBe(0);
@@ -3433,6 +3634,17 @@ describe("factory: ready запускает sh-red-tests (SH-108)", () => {
       expect(codexCalls(s).map((call) => call.role)).toEqual(["sh-red-tests", "sh-worker"]);
     },
   );
+
+  it("[SH-108 AC-10] принимает корректный красный коммит прежней фабрики без повторного запуска агента", () => {
+    const s = happy();
+    const { worktree } = prepared(s);
+    commitFiles(worktree, { "tools/tests/old.test.ts": "it('[SH-901 AC-1, AC-2] old', () => {});" }, "красные тесты");
+    const fields = { stage: "ошибка", red_card_base: git(worktree, "rev-parse", "HEAD"), red_check_version: null };
+    expect(nodeEval(s.work, `m.updateTask("SH-901", ${JSON.stringify(fields)})`).code).toBe(0);
+    const result = runFactory(s, s.work, ["continue", "SH-901", "--foreground"]);
+    expect(result.code, result.out).toBe(0);
+    expect(codexCalls(s).map((call) => call.role)).toEqual(["sh-worker"]);
+  });
 
   it("[SH-108 AC-1] метки в комментарии не заменяют тесты", () => {
     const s = makeRepo([{ id: "SH-901", title: TITLE_FABRIKA }]);

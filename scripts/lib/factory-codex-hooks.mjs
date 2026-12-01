@@ -8,7 +8,6 @@ const handler =
   quote(process.execPath) + " " + quote(fileURLToPath(new URL("../hooks/codex-worker-guard.mjs", import.meta.url)));
 const matchers = {
   PreToolUse: "^(Bash|exec_command|apply_patch|Edit|Write)$",
-  PostToolUse: "^(apply_patch|Edit|Write)$",
 };
 
 export function factoryHookArgs() {
@@ -61,7 +60,7 @@ async function check(command) {
       );
       if (!ready)
         throw new Error(
-          "Codex не подтвердил хуки фабрики. Запустите node scripts/lib/factory-codex-hooks.mjs --inspect, затем введите /hooks в Codex и проверьте PreToolUse и PostToolUse.",
+          "Codex не подтвердил хуки фабрики. Запустите node scripts/lib/factory-codex-hooks.mjs --inspect, затем введите /hooks в Codex и проверьте PreToolUse.",
         );
       return;
     }

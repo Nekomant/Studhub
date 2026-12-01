@@ -9,11 +9,10 @@
 // Запасной вариант (ADR 0010): run/answer/continue/drop/list и сводка без аргументов. Запуск агентов — `codex exec`.
 // Состояние: scripts/lib/factory-state.mjs. Права и роли: scripts/lib/factory-tools.mjs. Окружение: scripts/lib/local-env.mjs.
 // Коды выхода: 0 — команда выполнена; 1 — задача не запущена/не слита; 2 — неверный вызов.
-import { spawn, spawnSync } from "node:child_process";
+import { execFile, spawn, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import {
   closeSync,
-  copyFileSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -31,8 +30,9 @@ import { createInterface } from "node:readline";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
 import { levelNeedsLabel, parseTask, readTasks } from "./lib/backlog-task.mjs";
+import { AgentCommitRejected, finishAgentCommit, prepareAgentTree } from "./lib/factory-agent-commit.mjs";
 import { assertFactoryHooks, factoryHookArgs } from "./lib/factory-codex-hooks.mjs";
-import { changedPaths, fileVersion, savedVersions, saveVersion } from "./lib/factory-drafts.mjs";
+import { changedPaths, fileVersion, savedVersions } from "./lib/factory-drafts.mjs";
 import {
   createTask,
   logLine,
@@ -258,8 +258,9 @@ export function parseWorkerReply({ stdout, code = 0, error, taskId, sessionId })
 
 // Пишет результат разбора в запись: этап и reason, токены воркера прибавляются,
 // session_ready только поднимается. pid и pid_started_at не трогает.
-export function applyWorkerReply(id, reply) {
+export function applyWorkerReply(id, reply, fields = {}) {
   return setStage(id, reply.stage, reply.reason, (task) => ({
+    ...fields,
     tokens: {
       ...task.tokens,
       worker: {
@@ -300,13 +301,14 @@ const valueAfter = (args, flag) => {
   return index === -1 ? undefined : args[index + 1];
 };
 
-function runAgent(id, invocation, { worktree, primaryFolder, role, resumeSession, draftDir }) {
+function runAgent(id, invocation, { worktree, primaryFolder, role, resumeSession }) {
+  const writes = role === "sh-worker" || role === "sh-red-tests";
   const env = {
     ...process.env,
     ...readLocalEnv(primaryFolder),
     ...readLocalEnv(worktree),
     STUDHUB_FACTORY_ROLE: role,
-    ...(draftDir ? { STUDHUB_FACTORY_DRAFT_DIR: draftDir } : {}),
+    ...(writes ? { STUDHUB_FACTORY_TASK_ID: id } : {}),
     STUDHUB_FACTORY_WORKTREE: worktree,
   };
   const fast = valueAfter(invocation.args, "--model") === "gpt-6.2-sol";
@@ -314,7 +316,7 @@ function runAgent(id, invocation, { worktree, primaryFolder, role, resumeSession
   const effort = valueAfter(invocation.args, "--effort") ?? (role === "sh-red-tests" ? "medium" : "low");
   const sandbox = valueAfter(invocation.args, "--permission-mode");
   const args = ["-a", "never"];
-  if (draftDir || role === "sh-verifier") {
+  if (writes || role === "sh-verifier") {
     assertFactoryHooks(invocation.command, worktree);
     args.push(...factoryHookArgs());
   }
@@ -334,14 +336,36 @@ function runAgent(id, invocation, { worktree, primaryFolder, role, resumeSession
     `Следуй инструкциям роли ниже. Тебя запустила фабрика через Codex. Роль: ${role}.\n\n${instructions}\n\n${invocation.prompt}`,
   );
   logLine(id, `codex exec: ${role}, ${model}, ${effort}`);
-  const result = spawnSync(invocation.command, args, {
+  const options = {
     cwd: worktree,
     env,
     encoding: "utf8",
     maxBuffer: REPLY_MAX_BUFFER,
     timeout: workerTimeoutMs(),
-    stdio: ["ignore", "pipe", "pipe"],
+  };
+  if (!writes) {
+    const result = spawnSync(invocation.command, args, { ...options, stdio: ["ignore", "pipe", "pipe"] });
+    return codexResult(result, resumeSession);
+  }
+
+  return new Promise((resolve, reject) => {
+    const child = execFile(invocation.command, args, options, (error, stdout, stderr) => {
+      const status = error ? (typeof error.code === "number" ? error.code : null) : 0;
+      const failure =
+        error?.killed && !error.code ? Object.assign(new Error("таймаут Codex"), { code: "ETIMEDOUT" }) : error;
+      resolve(codexResult({ stdout, stderr, status, error: status === null ? failure : undefined }, resumeSession));
+    });
+    child.stdin.end();
+    try {
+      if (child.pid) updateTask(id, { agent_process: { pid: child.pid, pid_started_at: processStartedAt(child.pid) } });
+    } catch (error) {
+      child.kill();
+      reject(error);
+    }
   });
+}
+
+function codexResult(result, resumeSession) {
   let message;
   let usage;
   let sessionId = resumeSession;
@@ -469,7 +493,10 @@ function markDeadWorkers() {
   for (const record of Object.values(readState().tasks)) {
     if (!STAGES_RUNNING.includes(record.stage) || isAlive(record)) continue;
     try {
-      moveStage(record.id, "ошибка", DEAD_REASON, (current) => {
+      const reason = record.agent_result
+        ? `процесс остановился при приёме результата этапа «${record.agent_result.phase === "red" ? "красные тесты" : "реализация"}». Ответ и правки сохранены`
+        : DEAD_REASON;
+      moveStage(record.id, "ошибка", reason, (current) => {
         if (!STAGES_RUNNING.includes(current.stage) || isAlive(current)) throw new Skip();
         return { pid: null, pid_started_at: "" };
       });
@@ -491,14 +518,15 @@ const MODES = {
 // Логическая спецификация вызова воркера. resume — продолжение сессии записи (--session-id уже задан).
 function workerInvocation(record, mode, resume) {
   let prompt = resume ? `Продолжение ${record.id}.` : `Новый старт ${record.id}. Ветка: ${record.branch}.`;
-  if (mode.kind === "answer") {
+  if (record.owner_answer) {
     if (!resume)
-      prompt += ` Прочитай карточку ${record.id} и продолжи с текущих файлов. Вопрос: ${lastWorkerResult(record.id) || mode.reason}`;
-    prompt += ` Ответ владельца: ${mode.text}`;
+      prompt += ` Прочитай карточку ${record.id} и продолжи с текущих файлов. Вопрос: ${record.owner_answer.question}`;
+    prompt += ` Ответ владельца: ${record.owner_answer.text}`;
   }
   if (mode.review) prompt += ` Исправь замечания из docs/review-${record.id}.md.`;
   if (["проверки DoD", "красный коммит", "CI"].includes(mode.stage ?? ""))
     prompt += ` Исправь причину остановки на этапе ${mode.stage}: ${mode.reason}.`;
+  else if (mode.kind === "continue" && mode.reason) prompt += ` Предыдущая остановка фабрики: ${mode.reason}.`;
   return agentInvocation("sh-worker", {
     sessionId: record.session_id,
     model: workerModel(record.model),
@@ -520,8 +548,12 @@ function canResumeReview(record, kind) {
   );
 }
 
+// Отметки старых правил обнаружения тестов требуют повторной сверки первого коммита.
+const RED_CHECK_VERSION = 1;
+
 function redCheckIsCurrent(record) {
   if (
+    record.red_check_version !== RED_CHECK_VERSION ||
     !record.red_card_base ||
     !tryGit(["-C", record.worktree, "merge-base", "--is-ancestor", record.red_card_base, "HEAD"]).ok
   )
@@ -539,6 +571,10 @@ function claimWorker(id, mode) {
     if (current.stage !== from && !canResumeReview(current, mode.kind))
       throw new ClaimError(`${id} не запущена: этап «${current.stage}», нужен «${from}»`);
     if (isAlive(current)) throw new ClaimError(`${id} не запущена: у записи живой процесс ${current.pid}`);
+    if (isAlive(current.agent_process))
+      throw new ClaimError(
+        `${id}: Codex ещё выполняется после остановки фабрики. Этап «${current.stage}». Уточни у владельца, как поступить.`,
+      );
     const live = Object.values(readState().tasks)
       .filter((record) => record.id !== id && isAlive(record))
       .map((record) => record.id);
@@ -550,6 +586,9 @@ function claimWorker(id, mode) {
     return {
       red_tests_pending:
         current.red_tests_pending === true || (!redCheckIsCurrent(current) && !hasValidRedCommit(current)),
+      ...(mode.kind === "answer"
+        ? { owner_answer: { text: mode.text, question: lastWorkerResult(id) || current.reason } }
+        : {}),
       pid: process.pid,
       worker_launch_pid: process.pid,
       pid_started_at: startedAt,
@@ -684,14 +723,11 @@ function matchesGeneratedOutput(worktree, file, expression) {
   return result.stdout.equals(readFileSync(path));
 }
 
-function indexEntries(worktree, paths, index) {
+function indexEntries(worktree, paths) {
   const result = spawnSync(
     "git",
     ["-C", worktree, "--literal-pathspecs", "ls-files", "--stage", "-z", "--", ...paths],
-    {
-      encoding: "utf8",
-      env: index ? { ...process.env, GIT_INDEX_FILE: index } : process.env,
-    },
+    { encoding: "utf8" },
   );
   if (result.status !== 0) throw new Error(result.stderr || "не удалось прочитать индекс Git");
   const entries = new Map();
@@ -704,15 +740,16 @@ function indexEntries(worktree, paths, index) {
   return entries;
 }
 
-// После прерывания снимаем с индекса только доказанную подготовку файлов самой фабрикой.
+// Старый формат отмечал добавленные фабрикой файлы вместо ожидаемого дерева Git.
 function recoverAgentIndex(record) {
   const pending = readState().tasks[record.id]?.agent_stage;
+  if (!pending) return;
   const cwd = ["-C", record.worktree, "--literal-pathspecs"];
   const staged = tryGit([...cwd, "diff", "--cached", "--name-only", "--no-renames", "-z"]);
   if (!staged.ok) throw new Error(staged.stderr);
   const files = staged.stdout.split("\0").filter(Boolean);
   if (files.length) {
-    if (!pending || pending.head !== taskHead(record)) throw new Error("в индексе уже есть изменения");
+    if (pending.head !== taskHead(record)) throw new Error("в индексе уже есть изменения");
     const entries = indexEntries(record.worktree, files);
     const expected = new Map(pending.versions);
     if (!files.every((file) => expected.has(file) && (entries.get(file) ?? null) === expected.get(file)))
@@ -720,110 +757,10 @@ function recoverAgentIndex(record) {
     const restored = tryGit([...cwd, "restore", "--staged", "--", ...files]);
     if (!restored.ok) throw new Error(restored.stderr);
   }
-  if (pending) updateTask(record.id, { agent_stage: null });
+  updateTask(record.id, { agent_stage: null });
 }
 
-export function commitAgentChanges(record, expectedHead, message, redTask, amend = false, agentFiles) {
-  if (taskHead(record) !== expectedHead) throw new Error("HEAD изменился во время работы агента");
-  const args = ["-C", record.worktree, "--literal-pathspecs"];
-  const git = (...command) => {
-    const result = tryGit([...args, ...command]);
-    if (!result.ok) throw new Error(firstLine(result.stderr) || `ошибка git ${command[0]}`);
-    return result.stdout;
-  };
-  if (git("diff", "--cached", "--name-only", "-z")) throw new Error("в индексе уже есть изменения");
-  const files = [
-    ...new Set(
-      (git("diff", "--name-only", "--no-renames", "-z") + git("ls-files", "--others", "--exclude-standard", "-z"))
-        .split("\0")
-        .filter((file) => file && file !== `docs/review-${record.id}.md`),
-    ),
-  ];
-  if (files.some((file) => file.startsWith("backlog/")))
-    throw new Error("агент изменил backlog/: изменения статусов и карточек делает только фабрика");
-  let versions;
-  if (agentFiles) {
-    const reported = agentFiles instanceof Map ? new Set(agentFiles.keys()) : new Set(agentFiles);
-    const unknown = files.filter((file) => !reported.has(file) && (redTask || !generatedOutputs.has(file)));
-    if (unknown.length)
-      throw new Error(`Codex не подтвердил правки файлов: ${unknown.join(", ")}. Черновики сохранены.`);
-    if (agentFiles instanceof Map) {
-      versions = files.map((file) => [
-        file,
-        agentFiles.has(file) ? agentFiles.get(file) : fileVersion(record.worktree, file),
-      ]);
-      for (const file of files)
-        if (agentFiles.has(file) && agentFiles.get(file) !== fileVersion(record.worktree, file))
-          throw new Error(`после правки агента изменился файл ${file}. Черновики сохранены.`);
-    }
-    if (!redTask) {
-      for (const file of files) {
-        const expression = generatedOutputs.get(file);
-        if (expression && !matchesGeneratedOutput(record.worktree, file, expression))
-          throw new Error(`файл ${file} отличается от результата генератора. Черновики сохранены.`);
-      }
-    }
-  }
-  if (redTask && files.length === 0) throw new Error("агент не оставил файлов тестов");
-  if (redTask && files.some((file) => !isTestFile(file))) throw new Error("агент изменил файлы вне тестов");
-  if (redTask) {
-    const coverageFiles = amend
-      ? [
-          ...new Set([
-            ...files,
-            ...tryGit(["-C", record.worktree, "show", "--name-only", "--format=", "HEAD"]).stdout.trim().split("\n"),
-          ]),
-        ]
-      : files;
-    assertRedTestCoverage(redTask, coverageFiles, (file) => {
-      const path = join(record.worktree, file);
-      return existsSync(path) ? readFileSync(path, "utf8") : "";
-    });
-  }
-  if (files.length === 0) return;
-  if (versions) updateTask(record.id, { agent_stage: { head: expectedHead, versions } });
-  let privateDir;
-  try {
-    git("add", "-A", "--", ...files);
-    if (taskHead(record) !== expectedHead) throw new Error("HEAD изменился перед коммитом");
-    const options = amend ? ["--amend", "--no-edit"] : ["-m", message];
-    if (!versions) {
-      git("commit", "--only", ...options, "--", ...files);
-      return;
-    }
-    // Git commit --only перечитывает файлы с диска. Фиксируем уже проверенное содержимое индекса.
-    privateDir = mkdtempSync(join(tmpdir(), "studhub-agent-index-"));
-    const index = join(privateDir, "index");
-    copyFileSync(git("rev-parse", "--path-format=absolute", "--git-path", "index").trim(), index);
-    const env = { ...process.env, GIT_INDEX_FILE: index };
-    const staged = spawnSync("git", [...args, "diff", "--cached", "--name-only", "--no-renames", "-z"], {
-      env,
-      encoding: "utf8",
-    });
-    if (
-      staged.status !== 0 ||
-      staged.stdout
-        .split("\0")
-        .filter(Boolean)
-        .some((file) => !files.includes(file))
-    )
-      throw new Error("в индексе есть посторонние изменения");
-    const entries = indexEntries(record.worktree, files, index);
-    for (const [file, version] of versions)
-      if ((entries.get(file) ?? null) !== version) throw new Error(`содержимое ${file} изменилось перед коммитом`);
-    const commit = spawnSync("git", [...args, "commit", ...options], { env, encoding: "utf8" });
-    if (commit.status !== 0) throw new Error(commit.stderr.trim() || "не удалось создать коммит");
-    updateTask(record.id, { agent_stage: null });
-  } catch (error) {
-    if (versions) recoverAgentIndex(record);
-    else git("restore", "--staged", "--", ...files);
-    throw error;
-  } finally {
-    if (privateDir) rmSync(privateDir, { recursive: true, force: true });
-  }
-}
-
-// Для продолжения принимаем только сохранённый черновик того же запуска.
+// Для переноса старого черновика проверяем контрольную сумму всего черновика.
 function workerDraft(record, testsOnly = false) {
   const git = (...args) => {
     const result = tryGit(["-C", record.worktree, ...args]);
@@ -850,35 +787,139 @@ function workerDraft(record, testsOnly = false) {
   return hash.digest("hex");
 }
 
-function draftDirectory(record, phase) {
-  return join(stateDir(), record.id, "drafts", taskHead(record), phase);
+function agentBaseline(record, phase) {
+  const head = taskHead(record);
+  const baseline = readState().tasks[record.id].agent_baseline;
+  if (baseline) {
+    if (baseline.head !== head || baseline.phase !== phase)
+      throw new Error("ветка или этап отличаются от сохранённой рабочей копии");
+    assertProtectedDrafts(record, baseline);
+    return baseline;
+  }
+
+  const staged = tryGit(["-C", record.worktree, "diff", "--cached", "--quiet"]);
+  if (!staged.ok) throw new Error(staged.stderr || "в индексе уже есть изменения");
+  const files = changedPaths(record.worktree);
+  // Сохранённые черновики фабрики прежних версий остаются частью задачи.
+  const legacy = savedVersions(join(stateDir(), record.id, "drafts", head, phase));
+  const legacyHash = record.worker_draft && !legacy.size && workerDraft(record, phase === "red");
+  const excluded = [];
+  for (const file of files) {
+    if (!file.startsWith("backlog/")) {
+      if (legacy.has(file) && legacy.get(file) === fileVersion(record.worktree, file)) continue;
+      if (
+        legacyHash &&
+        legacyHash === record.worker_draft &&
+        (!record.worker_files || record.worker_files.includes(file))
+      )
+        continue;
+      const generator = phase === "worker" && (legacy.size || legacyHash) && generatedOutputs.get(file);
+      if (generator && matchesGeneratedOutput(record.worktree, file, generator)) continue;
+    }
+    excluded.push([file, fileVersion(record.worktree, file, { raw: true, store: true })]);
+  }
+  const initial = { head, phase, excluded };
+  updateTask(record.id, { agent_baseline: initial });
+  return initial;
 }
 
-function checkDraft(record, dir, red) {
-  const versions = savedVersions(dir);
-  const files = changedPaths(record.worktree).filter((file) => file !== `docs/review-${record.id}.md`);
-  if (!files.length) return versions;
-  // Старый формат удостоверяет весь черновик целиком. Перенос возможен только при полном совпадении.
-  if (!versions.size && record.worker_draft && workerDraft(record, red) === record.worker_draft) {
+function assertProtectedDrafts(record, baseline) {
+  for (const [file, version] of baseline.excluded) {
+    if (fileVersion(record.worktree, file, { raw: true }) !== version)
+      throw new Error(`изменился исходный черновик ${file}. Исходная версия: ${version ?? "файл отсутствовал"}`);
+  }
+}
+
+function prepareAgentResult(record, result) {
+  if (result.head !== taskHead(record)) throw new Error("HEAD изменился во время работы агента");
+  const baseline = readState().tasks[record.id].agent_baseline;
+  if (!baseline || baseline.head !== result.head || baseline.phase !== result.phase)
+    throw new Error("нет исходной записи для результата агента");
+  assertProtectedDrafts(record, baseline);
+  const excluded = new Set(baseline.excluded.map(([file]) => file));
+  const files = changedPaths(record.worktree).filter(
+    (file) => !excluded.has(file) && file !== `docs/review-${record.id}.md`,
+  );
+  if (files.some((file) => file.startsWith("backlog/")))
+    throw new Error("агент изменил backlog/. Черновики сохранены.");
+  const staged = tryGit(["-C", record.worktree, "diff", "--cached", "--quiet"]);
+  if (!staged.ok) throw new Error(staged.stderr || "в индексе уже есть изменения");
+  const tree = prepareAgentTree(record.worktree, result.head, files);
+  if (result.phase === "red") {
+    const task = readTasks(record.worktree).find(({ id }) => id === record.id);
+    if (!task) throw new Error(`нет карточки ${record.id} в worktree`);
+    if (!files.length) throw new Error("агент не оставил файлов тестов");
+    if (files.some((file) => !isTestFile(file))) throw new Error("агент изменил файлы вне тестов");
+    const coverageFiles = new Set(files);
+    if (result.amend) {
+      const previous = tryGit([
+        "-C",
+        record.worktree,
+        "diff-tree",
+        "--no-commit-id",
+        "--name-only",
+        "-r",
+        "-z",
+        result.head,
+      ]);
+      if (!previous.ok) throw new Error(previous.stderr);
+      for (const file of previous.stdout.split("\0").filter(Boolean)) coverageFiles.add(file);
+    }
+    assertRedTestCoverage(
+      task,
+      coverageFiles,
+      (file) => tryGit(["-C", record.worktree, "show", `${tree}:${file}`]).stdout,
+    );
+  } else {
     for (const file of files) {
-      if (record.worker_files && !record.worker_files.includes(file)) continue;
-      const version = fileVersion(record.worktree, file);
-      saveVersion(dir, file, version);
-      versions.set(file, version);
+      const expression = generatedOutputs.get(file);
+      if (expression && !matchesGeneratedOutput(record.worktree, file, expression))
+        throw new Error(`файл ${file} отличается от результата генератора. Черновики сохранены.`);
     }
   }
-  for (const file of files) {
-    if (file.startsWith("backlog/")) throw new Error(`посторонняя правка: ${file}`);
-    if (versions.has(file) && versions.get(file) === fileVersion(record.worktree, file)) continue;
-    if (!red && generatedOutputs.has(file) && matchesGeneratedOutput(record.worktree, file, generatedOutputs.get(file)))
-      continue;
-    throw new Error(`перед запуском воркера в worktree есть изменения: ${file}. Черновики сохранены.`);
+  return tree;
+}
+
+function finishAgentResult(record) {
+  const { id } = record;
+  let result = readState().tasks[id].agent_result;
+  if (!result) return null;
+  let head = taskHead(record);
+  if (result.phase === "red" || result.reply.stage === "готово") {
+    try {
+      if (!result.tree) {
+        result = { ...result, tree: prepareAgentResult(record, result) };
+        updateTask(id, { agent_result: result });
+      }
+      head = finishAgentCommit(record.worktree, result, taskHead(record));
+    } catch (error) {
+      if (!result.tree || error instanceof AgentCommitRejected) updateTask(id, { agent_result: null });
+      throw error;
+    }
   }
-  return versions;
+  if (result.phase === "red") {
+    updateTask(id, {
+      red_tests_pending: false,
+      red_in_progress: null,
+      red_card_base: head,
+      red_check_version: RED_CHECK_VERSION,
+      agent_result: null,
+      agent_baseline: null,
+    });
+  } else {
+    const { reply } = result;
+    applyWorkerReply(id, reply, {
+      agent_result: null,
+      ...(reply.stage === "готово" ? { agent_baseline: null, worker_draft: null, worker_files: null } : {}),
+      ...(reply.stage !== "ошибка" ? { owner_answer: null } : {}),
+    });
+    notify(id, reply.stage, reply.reason);
+  }
+  return result.phase;
 }
 
 // Выполняет воркера в текущем процессе: этап «в работе» с pid, запуск codex exec, разбор и запись ответа.
-function runWorker(id, primaryFolder, mode = { kind: "start" }) {
+async function runWorker(id, primaryFolder, mode = { kind: "start" }) {
   if (!readState().tasks[id]) throw new Error(`нет записи фабрики для ${id}`);
   let record;
   try {
@@ -898,26 +939,24 @@ function runWorker(id, primaryFolder, mode = { kind: "start" }) {
     return false;
   }
   try {
-    const redTestsPending = record.red_tests_pending === true;
-    const initialDir = draftDirectory(record, redTestsPending ? "red" : "worker");
     recoverAgentIndex(record);
-    checkDraft(record, initialDir, redTestsPending);
-    if (redTestsPending && !prepareBackgroundRedTests(record, primaryFolder)) return false;
+    if (finishAgentResult(record) === "worker") return true;
+    record = readState().tasks[id];
+    const redTestsPending = record.red_tests_pending === true;
+    const previousError = mode.kind === "continue" ? mode.reason : "";
+    if (redTestsPending && !(await prepareBackgroundRedTests(record, primaryFolder, previousError))) return false;
+    const { head } = agentBaseline(record, "worker");
     const resume =
       record.codex_session_id &&
       !redTestsPending &&
       (mode.kind === "answer" || (mode.kind === "continue" && record.session_ready));
     const invocation = workerInvocation(record, mode, resume);
-    const head = taskHead(record);
-    const dir = draftDirectory(record, "worker");
-    const result = runAgent(id, invocation, {
-      draftDir: dir,
+    const result = await runAgent(id, invocation, {
       worktree: record.worktree,
       primaryFolder,
       role: "sh-worker",
       resumeSession: resume ? record.codex_session_id : undefined,
     });
-    if (result.sessionId) updateTask(id, { codex_session_id: result.sessionId, session_id: result.sessionId });
     const stdout = result.stdout;
     saveReply(id, "worker", stdout);
     const stderr = firstLine(result.stderr);
@@ -933,10 +972,11 @@ function runWorker(id, primaryFolder, mode = { kind: "start" }) {
     const final = timedOut
       ? { ...reply, stage: "ошибка", reason: `таймаут ${workerTimeoutMs() / 60_000} мин, Codex остановлен` }
       : reply;
-    if (final.stage === "готово")
-      commitAgentChanges(record, head, `feat(task): ${id} реализация`, undefined, false, savedVersions(dir));
-    applyWorkerReply(id, final);
-    notify(id, final.stage, final.reason);
+    updateTask(id, {
+      ...(result.sessionId ? { codex_session_id: result.sessionId, session_id: result.sessionId } : {}),
+      agent_result: { phase: "worker", head, message: `feat(task): ${id} реализация`, reply: final },
+    });
+    finishAgentResult(record);
   } catch (error) {
     try {
       moveStage(id, "ошибка", `фабрика: ${reasonOf(error)}`);
@@ -945,7 +985,7 @@ function runWorker(id, primaryFolder, mode = { kind: "start" }) {
     }
   } finally {
     try {
-      updateTask(id, { pid: null, pid_started_at: "" });
+      updateTask(id, { pid: null, pid_started_at: "", agent_process: null });
     } catch {
       // Запись не обновить: мёртвый pid не считается живым (isAlive сверяет время старта).
     }
@@ -968,7 +1008,7 @@ async function launchWorker(record, primaryFolder, foreground, mode = { kind: "s
   process.stdout.write(`${id}: воркер запущен\nВетка: ${record.branch}\nЖурнал: ${logPath}\n`);
 
   if (foreground) {
-    if (!runWorker(id, primaryFolder, mode)) return;
+    if (!(await runWorker(id, primaryFolder, mode))) return;
     const done = readState().tasks[id];
     process.stdout.write(`${id}: ${done.stage}${done.reason ? `; ${done.reason}` : ""}\n`);
     return;
@@ -1185,16 +1225,15 @@ function redTestsPrompt(task) {
 }
 
 // Запуск sh-red-tests после подготовки ветки: один субагент на flash пишет красные тесты.
-function runRedTests(record, task, primaryFolder) {
+async function runRedTests(record, task, primaryFolder, previousError) {
   const invocation = agentInvocation("sh-red-tests", {
     sessionId: randomUUID(),
-    prompt: redTestsPrompt(task),
+    prompt: redTestsPrompt(task) + (previousError ? `\nПредыдущая остановка фабрики: ${previousError}.` : ""),
   });
-  const result = runAgent(task.id, invocation, {
+  const result = await runAgent(task.id, invocation, {
     worktree: record.worktree,
     primaryFolder,
     role: "sh-red-tests",
-    draftDir: draftDirectory(record, "red"),
   });
   saveReply(task.id, "red-tests", result.stdout);
   const stderr = firstLine(result.stderr);
@@ -1204,12 +1243,9 @@ function runRedTests(record, task, primaryFolder) {
   return reply;
 }
 
-function prepareBackgroundRedTests(
-  record,
-  primaryFolder,
-  task = readTasks(record.worktree).find(({ id }) => id === record.id),
-) {
-  const id = record.id;
+async function prepareBackgroundRedTests(record, primaryFolder, previousError) {
+  const { id } = record;
+  const task = readTasks(record.worktree).find((task) => task.id === id);
   const fail = (reason) => {
     const message = `sh-red-tests: ${reason}`;
     logLine(id, message);
@@ -1247,24 +1283,25 @@ function prepareBackgroundRedTests(
       if (!valid) {
         if (amend && tryGit(["-C", record.worktree, "rev-list", "--count", `${TARGET}..HEAD`]).stdout.trim() !== "1")
           throw new Error("после неполного красного коммита уже есть реализация; исправь историю ветки");
-        const head = taskHead(record);
-        updateTask(id, { red_in_progress: head });
-        const reply = runRedTests(record, task, primaryFolder);
+        const { head } = agentBaseline(record, "red");
+        const reply = await runRedTests(record, task, primaryFolder, previousError);
         if (!reply.ok) return fail(reply.reason);
-        commitAgentChanges(
-          record,
-          head,
-          `test(tools): ${id} тесты по критериям приёмки`,
-          task,
-          amend,
-          savedVersions(draftDirectory(record, "red")),
-        );
+        updateTask(id, {
+          agent_result: { phase: "red", head, message: `test(tools): ${id} тесты по критериям приёмки`, amend },
+        });
+        finishAgentResult(record);
+        return true;
       }
     } catch (error) {
       return fail(reasonOf(error));
     }
   }
-  updateTask(id, { red_tests_pending: false, red_in_progress: null, red_card_base: taskHead(record) });
+  updateTask(id, {
+    red_tests_pending: false,
+    red_in_progress: null,
+    red_card_base: taskHead(record),
+    red_check_version: RED_CHECK_VERSION,
+  });
   return true;
 }
 
@@ -2163,9 +2200,9 @@ async function main() {
   const primaryFolder = listWorktrees()[0].path;
   process.chdir(primaryFolder);
 
-  if (command === "_worker") return void runWorker(target, primaryFolder, { kind: "start" });
-  if (command === "_answer") return void runWorker(target, primaryFolder, { kind: "answer", text: rest[1] });
-  if (command === "_continue") return void runWorker(target, primaryFolder, { kind: "continue" });
+  if (command === "_worker") return runWorker(target, primaryFolder, { kind: "start" });
+  if (command === "_answer") return runWorker(target, primaryFolder, { kind: "answer", text: rest[1] });
+  if (command === "_continue") return runWorker(target, primaryFolder, { kind: "continue" });
 
   if (command === "list") return printCandidateRows();
 
