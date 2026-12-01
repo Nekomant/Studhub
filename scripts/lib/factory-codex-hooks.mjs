@@ -61,7 +61,7 @@ async function check(command) {
       );
       if (!ready)
         throw new Error(
-          "Codex не подтвердил хуки фабрики. Откройте /hooks командой node scripts/lib/factory-codex-hooks.mjs --inspect и проверьте PreToolUse и PostToolUse.",
+          "Codex не подтвердил хуки фабрики. Запустите node scripts/lib/factory-codex-hooks.mjs --inspect, затем введите /hooks в Codex и проверьте PreToolUse и PostToolUse.",
         );
       return;
     }
@@ -76,7 +76,8 @@ async function check(command) {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
     if (process.argv[2] === "--inspect") {
-      const ui = spawnSync("codex", [...factoryHookArgs(), "/hooks"], { stdio: "inherit" });
+      process.stderr.write("Когда откроется Codex, введите /hooks и нажмите Enter.\n");
+      const ui = spawnSync("codex", factoryHookArgs(), { stdio: "inherit" });
       process.exitCode = ui.status ?? 1;
     } else await check(process.argv[2]);
   } catch (error) {
