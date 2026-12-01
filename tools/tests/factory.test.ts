@@ -151,6 +151,31 @@ writeFileSync(
 const fs = require("node:fs");
 const args = process.argv.slice(2);
 const env = process.env;
+const hooks = args.filter(a => a.startsWith("hooks.")).map(a=>({
+  eventName: a.slice(6,a.indexOf("=")), matcher: JSON.parse(a.slice(a.indexOf("matcher=")+8,a.indexOf(",hooks="))),
+  command: JSON.parse(a.slice(a.indexOf("command=")+8,-4)), source:"sessionFlags",enabled:true,
+  trustStatus:env.FAKE_UNTRUSTED_HOOK ? "untrusted":"trusted",
+}));
+if (args.includes("app-server")) {
+  const lines = require("node:readline").createInterface({input:process.stdin});
+  lines.on("line", line => {
+    const req=JSON.parse(line);
+    const data=[{hooks:hooks.map(h=>({...h,eventName:h.eventName[0].toLowerCase()+h.eventName.slice(1)}))}];
+    process.stdout.write(JSON.stringify({id:req.id,result:req.method==="hooks/list"?{data}:{}})+"\\n");
+  });
+  return;
+}
+function patch(file,content) {
+  function event(name) {
+    const handler = hooks.find(h=>h.eventName===name);
+    if (!handler) throw Error("не настроен хук " + name);
+    const result = require("node:child_process").execSync(handler.command,{encoding:"utf8",input:JSON.stringify({
+      hook_event_name:name,tool_name:"apply_patch",cwd:process.cwd(),tool_input:{input:"*** Update File: "+file},
+    })});
+    if (result && JSON.parse(result).hookSpecificOutput?.permissionDecision === "deny") throw Error(result);
+  }
+  event("PreToolUse"); fs.writeFileSync(file,content); event("PostToolUse");
+}
 const prompt = args.at(-1);
 const role = /Роль: (sh-[a-z-]+)\\./.exec(prompt)?.[1];
 const red = role === "sh-red-tests";
@@ -172,12 +197,16 @@ if (red && !env.FAKE_CODEX_SKIP_RED_COMMIT) {
   const tests = [...prompt.matchAll(/^- AC-(\\d+) /gm)].map(([, number]) =>
     "it(" + JSON.stringify("[" + id + " AC-" + number + "] red test") + ", () => { throw new Error('red'); });"
   );
-  fs.writeFileSync("tools/tests/generated.test.ts", env.FAKE_CODEX_COMMENT_ONLY
+  const file = env.FAKE_RED_HALF === "second" ? "tools/tests/extra.test.ts" : "tools/tests/generated.test.ts";
+  const selected = env.FAKE_RED_HALF === "first" ? tests.slice(0,1) : env.FAKE_RED_HALF === "second" ? tests.slice(1) : tests;
+  patch(file, env.FAKE_CODEX_COMMENT_ONLY
     ? "// [" + id + " AC-1] [" + id + " AC-2]"
-    : tests.join("\\n"));
+    : selected.join("\\n"));
 }
 if (role === "sh-worker" && env.FAKE_CODEX_WRITE_IMPLEMENTATION) {
-  fs.writeFileSync("implementation.ts", "export const ready = true;");
+  patch("implementation.ts", "export const ready = true;");
+  if (env.FAKE_OWNER_EDIT) fs.appendFileSync("implementation.ts", " // правка владельца");
+  if (env.FAKE_OWNER_FILE) fs.writeFileSync(env.FAKE_OWNER_FILE,"черновик владельца");
 }
 if (role === "sh-reviewer" && env.FAKE_ADVANCE_DURING_REVIEW) {
   childProcess.execFileSync("git", ["commit", "--allow-empty", "-qm", "правка владельца"]);
@@ -3287,6 +3316,87 @@ describe("factory: ready запускает sh-red-tests (SH-108)", () => {
       [spec, "implementation.ts", schema].sort(),
     );
   }, 30_000);
+
+  it("[SH-108 AC-10] сохраняет ручную правку в том же файле после патча", () => {
+    const s = happy();
+    const { worktree } = prepared(s);
+    const head = git(worktree, "rev-parse", "HEAD");
+    runFactory(s, s.work, ["run", "SH-901", "--foreground"], {
+      env: { FAKE_CODEX_WRITE_IMPLEMENTATION: "1", FAKE_OWNER_EDIT: "1", FAKE_CODEX_RESULT: "ГОТОВО SH-901" },
+    });
+    expect(readTasks(s)["SH-901"]?.reason).toContain("после правки агента");
+    expect(git(worktree, "rev-parse", "HEAD")).toBe(head);
+    expect(readFileSync(join(worktree, "implementation.ts"), "utf8")).toContain("правка владельца");
+  });
+
+  it.each(["owner.md", "backlog/owner.md"])("[SH-108 AC-10] continue после переноса чужого файла %s", (file) => {
+    const s = happy();
+    const { worktree } = prepared(s);
+    runFactory(s, s.work, ["run", "SH-901", "--foreground"], {
+      env: { FAKE_CODEX_WRITE_IMPLEMENTATION: "1", FAKE_OWNER_FILE: file, FAKE_CODEX_RESULT: "ГОТОВО SH-901" },
+    });
+    expect(readTasks(s)["SH-901"]?.stage).toBe("ошибка");
+    expect(readFileSync(join(worktree, file), "utf8")).toBe("черновик владельца");
+    rmSync(join(worktree, file));
+    runFactory(s, s.work, ["continue", "SH-901", "--foreground"], { env: { FAKE_CODEX_RESULT: "ГОТОВО SH-901" } });
+    expect(readTasks(s)["SH-901"]?.stage).toBe("готово");
+    expect(git(worktree, "show", "HEAD:implementation.ts")).toContain("export const ready");
+  });
+
+  it("[SH-108 AC-10] принимает подтверждённый старый черновик без worker_files", async () => {
+    const { createHash } = await import("node:crypto");
+    const { statSync } = await import("node:fs");
+    const s = happy();
+    const { worktree } = prepared(s);
+    const file = "implementation.ts";
+    const path = join(worktree, file);
+    writeFileSync(path, "export const saved = true;");
+    const hash = createHash("sha256")
+      .update(git(worktree, "rev-parse", "HEAD"))
+      .update(JSON.stringify([`?? ${file}`, statSync(path).mode]))
+      .update(createHash("sha256").update(readFileSync(path)).digest())
+      .digest("hex");
+    expect(nodeEval(s.work, `m.updateTask("SH-901",{stage:"стоп",worker_draft:"${hash}"})`).code).toBe(0);
+    runFactory(s, s.work, ["answer", "SH-901", "принято", "--foreground"], {
+      env: { FAKE_CODEX_RESULT: "ГОТОВО SH-901" },
+    });
+    expect(readTasks(s)["SH-901"]?.stage).toBe("готово");
+    expect(git(worktree, "show", "HEAD:" + file)).toContain("saved");
+  });
+
+  it("[SH-108 AC-10] повтор красного этапа сохраняет первый файл после прерывания на git add", () => {
+    const s = happy();
+    const first = runFactory(s, s.work, ["ready", "SH-901", "--foreground"], { env: { FAKE_RED_HALF: "first" } });
+    expect(first.code).toBe(1);
+    const worktree = readTasks(s)["SH-901"]?.worktree as string;
+    const file = "tools/tests/generated.test.ts";
+    const head = git(worktree, "rev-parse", "HEAD");
+    const version = "100644 " + git(worktree, "hash-object", file);
+    const pending = { head, versions: [[file, version]] };
+    expect(nodeEval(s.work, `m.updateTask("SH-901",{agent_stage:${JSON.stringify(pending)}})`).code).toBe(0);
+    git(worktree, "add", "--", file);
+    const retry = runFactory(s, s.work, ["continue", "SH-901", "--foreground"], { env: { FAKE_RED_HALF: "second" } });
+    expect(retry.code, retry.out).toBe(0);
+    expect(git(worktree, "show", "HEAD:" + file)).toContain("AC-1");
+    expect(git(worktree, "show", "HEAD:tools/tests/extra.test.ts")).toContain("AC-2");
+    expect(git(worktree, "diff", "--cached", "--name-only")).toBe("");
+  }, 20_000);
+
+  it("[SH-108 AC-10] в старой ветке требует активные хуки установленной фабрики до запуска воркера", () => {
+    const s = happy();
+    const { worktree } = prepared(s);
+    expect(existsSync(join(worktree, "scripts/hooks/codex-worker-guard.mjs"))).toBe(false);
+    runFactory(s, s.work, ["run", "SH-901", "--foreground"], { env: { FAKE_UNTRUSTED_HOOK: "1" } });
+    expect(readTasks(s)["SH-901"]?.reason).toContain("Codex не подтвердил хуки");
+    expect(codexCalls(s)).toHaveLength(0);
+    runFactory(s, s.work, ["continue", "SH-901", "--foreground"], {
+      env: { FAKE_CODEX_WRITE_IMPLEMENTATION: "1", FAKE_CODEX_RESULT: "ГОТОВО SH-901" },
+    });
+    expect(readTasks(s)["SH-901"]?.stage).toBe("готово");
+    expect(codexCalls(s)[0]?.args.some((a) => a.includes(repoRoot + "/scripts/hooks/codex-worker-guard.mjs"))).toBe(
+      true,
+    );
+  });
 
   it("[SH-108 AC-10] answer продолжает сохранённый черновик воркера после СТОП", () => {
     const s = happy();
