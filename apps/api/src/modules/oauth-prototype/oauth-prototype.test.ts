@@ -1,5 +1,8 @@
 import { createHash } from "node:crypto";
-import { describe, expect, it, vi } from "vitest";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createApp } from "../../app.ts";
 import { createControllableClock } from "../../platform/clock/index.ts";
 import { createLogger } from "../../platform/logger/index.ts";
@@ -7,6 +10,16 @@ import { createLogger } from "../../platform/logger/index.ts";
 const base = "/api/v1/auth";
 const page = `${base}/prototype`;
 const origin = "https://app.studshub.ru";
+const builtPage = "<!doctype html><title>Экран сборки web</title>";
+let webRoot: string;
+
+beforeAll(() => {
+  webRoot = mkdtempSync(join(tmpdir(), "oauth-prototype-"));
+  const directory = join(webRoot, page);
+  mkdirSync(directory, { recursive: true });
+  writeFileSync(join(directory, "index.html"), builtPage);
+});
+afterAll(() => rmSync(webRoot, { recursive: true, force: true }));
 const yandex = { clientId: "yandex-app", clientSecret: "yandex-secret" };
 const vk = { clientId: "12345" };
 
@@ -18,6 +31,7 @@ function setup(enabled = true) {
     logger: createLogger({ level: "silent" }),
     checkDb: async () => {},
     clock,
+    webRoot,
     oauthPrototype: enabled ? { yandex, vk, request } : undefined,
   });
   return { app, request, clock };
@@ -49,7 +63,14 @@ async function start(app: ReturnType<typeof createApp>, provider: "yandex" | "vk
 describe("SH-013: прототип OAuth для проверки сессии", () => {
   it("выключает страницу, manifest и маршруты провайдеров при выключенном флаге", async () => {
     const { app } = setup(false);
-    for (const path of [page, `${page}/manifest.webmanifest`, `${base}/yandex/start`, `${base}/vk/callback`]) {
+    for (const path of [
+      page,
+      `${page}/index.html`,
+      `${page}/session`,
+      `${page}/manifest.webmanifest`,
+      `${base}/yandex/start`,
+      `${base}/vk/callback`,
+    ]) {
       expect((await app.request(path)).status).toBe(404);
     }
   });
@@ -57,11 +78,15 @@ describe("SH-013: прототип OAuth для проверки сессии", 
   it("открывает тестовую страницу по стартовому адресу установленной PWA", async () => {
     const { app } = setup();
     const response = await app.request(page);
-    const html = await response.text();
     expect(response.status).toBe(200);
-    expect(html).toContain(`href="${page}/manifest.webmanifest"`);
-    expect(html).toContain(`href="${base}/yandex/start"`);
-    expect(html).toContain(`href="${base}/vk/start"`);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(await response.text()).toBe(builtPage);
+    expect((await app.request(`${page}/index.html`)).status).toBe(404);
+
+    const session = await app.request(`${page}/session`);
+    expect(session.status).toBe(200);
+    expect(session.headers.get("cache-control")).toBe("no-store");
+    expect(await session.json()).toEqual({ name: null });
 
     const manifest = await app.request(`${page}/manifest.webmanifest`);
     expect(await manifest.json()).toMatchObject({ start_url: page, scope: "/", display: "standalone" });
@@ -95,8 +120,12 @@ describe("SH-013: прототип OAuth для проверки сессии", 
     const session = response.headers.getSetCookie().find((header) => header.includes("oauth-prototype-session="));
     if (!session) throw new Error("Прототип не создал сессию");
     for (const suffix of ["", "?result=success"]) {
-      const current = await app.request(`${page}${suffix}`, { headers: { cookie: session.split(";")[0] ?? "" } });
-      expect(await current.text()).toContain("Вы вошли как &lt;Анна&gt;");
+      const current = await app.request(`${page}/session${suffix}`, {
+        headers: { cookie: session.split(";")[0] ?? "" },
+      });
+      expect(current.status).toBe(200);
+      expect(current.headers.get("content-type")).toContain("application/json");
+      expect(await current.json()).toEqual({ name: "<Анна>" });
     }
   });
 
@@ -150,9 +179,8 @@ describe("SH-013: прототип OAuth для проверки сессии", 
       .getSetCookie()
       .find((header) => header.includes("oauth-prototype-session="));
     if (!oldSession) throw new Error("Прототип не создал сессию в браузере");
-    expect(await (await app.request(page, { headers: { cookie: oldSession.split(";")[0] ?? "" } })).text()).toContain(
-      "Вы вошли как Анна",
-    );
+    const session = await app.request(`${page}/session`, { headers: { cookie: oldSession.split(";")[0] ?? "" } });
+    expect(await session.json()).toEqual({ name: "Анна" });
 
     const installedAttempt = await start(app, "yandex");
     const returnedToBrowser = await app.request(

@@ -1,9 +1,10 @@
 import { createHash, randomBytes } from "node:crypto";
-import { Hono } from "hono";
+import { join } from "node:path";
+import { serveStatic } from "@hono/node-server/serve-static";
+import { createRoute, OpenAPIHono, z } from "@hono/zod-openapi";
 import { deleteCookie, getSignedCookie, setSignedCookie } from "hono/cookie";
-import { html } from "hono/html";
 import type { Clock } from "../../platform/clock/index.ts";
-import { problemResponse } from "../../platform/errors/problem.ts";
+import { problemResponse, problemSchema } from "../../platform/errors/problem.ts";
 import { authorizationUrl, fetchProfileName, type OAuthPrototypeCredentials, type OAuthProvider } from "./providers.ts";
 
 export type OAuthPrototype = OAuthPrototypeCredentials & { request?: typeof fetch };
@@ -14,19 +15,39 @@ const sessionTtl = 30 * 60;
 const sessionCookie = "__Secure-oauth-prototype-session";
 const cookieOptions = { httpOnly: true, secure: true, sameSite: "Lax" } as const;
 
-const results = {
-  cancelled: "Вход отменён.",
-  missing_cookie: "Браузер вернулся без cookie, с которой начался вход.",
-  invalid_state: "Не удалось связать возврат с попыткой входа.",
-  expired_attempt: "Время на вход истекло.",
-  provider_failed: "Провайдер не подтвердил вход.",
-} as const;
+type CallbackFailure = "cancelled" | "missing_cookie" | "invalid_state" | "expired_attempt" | "provider_failed";
 
-export function oauthPrototypeRoutes(config: OAuthPrototype, clock: Clock, authPath: string) {
-  const routes = new Hono();
+const sessionRoute = createRoute({
+  method: "get",
+  path: "/prototype/session",
+  responses: {
+    200: {
+      description: "Имя в тестовой сессии OAuth",
+      content: { "application/json": { schema: z.object({ name: z.string().nullable() }) } },
+    },
+    404: {
+      description: "Прототип выключен",
+      content: { "application/problem+json": { schema: problemSchema } },
+    },
+  },
+});
+
+export function oauthPrototypeRoutes(
+  config: OAuthPrototype | undefined,
+  clock: Clock,
+  authPath: string,
+  webRoot?: string,
+) {
+  const routes = new OpenAPIHono();
+  if (!config) {
+    // Типы клиента генерируются без серверных секретов. Сам маршрут регистрируется только с флагом.
+    routes.openAPIRegistry.registerPath(sessionRoute);
+    return routes;
+  }
+
   const secret = randomBytes(32).toString("base64url");
   const page = `${authPath}/prototype`;
-  const manifest = `${page}/manifest.webmanifest`;
+  const servePage = webRoot ? serveStatic({ path: join(webRoot, page, "index.html") }) : undefined;
   const sessionOptions = { ...cookieOptions, path: page };
 
   routes.use("*", async (c, next) => {
@@ -36,32 +57,13 @@ export function oauthPrototypeRoutes(config: OAuthPrototype, clock: Clock, authP
     c.header("X-Robots-Tag", "noindex, nofollow");
   });
 
-  routes.get("/prototype", async (c) => {
+  routes.get("/prototype", async (c) => (await servePage?.(c, async () => {})) ?? c.notFound());
+
+  routes.openapi(sessionRoute, async (c) => {
     const session = await getSignedCookie(c, secret, sessionCookie);
     const [expiresAt, ...displayName] = typeof session === "string" ? session.split(":") : [];
-    const name = Number(expiresAt) > clock.now().getTime() ? displayName.join(":") : "";
-    const result = c.req.query("result");
-    const error = Object.entries(results).find(([key]) => key === result)?.[1];
-    return c.html(html`<!doctype html>
-<html lang="ru">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <link rel="manifest" href="${manifest}">
-  <link rel="icon" href="/icon.svg">
-  <title>Проверка входа Studhub</title>
-  <script defer src="${page}/register-sw.js"></script>
-</head>
-<body>
-  <main>
-    <h1>Проверка входа Studhub</h1>
-    ${error ? html`<p role="status">${error}</p>` : ""}
-    ${name ? html`<p>Вы вошли как ${name}</p><p><a href="${page}">Проверить сессию</a></p>` : ""}
-    <p><a href="${authPath}/yandex/start">Войти через Яндекс ID</a></p>
-    <p><a href="${authPath}/vk/start">Войти через VK ID</a></p>
-  </main>
-</body>
-</html>`);
+    const name = Number(expiresAt) > clock.now().getTime() ? displayName.join(":") : null;
+    return c.json({ name }, 200);
   });
 
   routes.get("/prototype/manifest.webmanifest", (c) =>
@@ -81,13 +83,6 @@ export function oauthPrototypeRoutes(config: OAuthPrototype, clock: Clock, authP
       200,
       { "Content-Type": "application/manifest+json" },
     ),
-  );
-
-  // Используем тот же service worker и scope, что основное приложение. /api/ исключён из его навигационного кэша.
-  routes.get("/prototype/register-sw.js", (c) =>
-    c.body('if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});', 200, {
-      "Content-Type": "text/javascript; charset=utf-8",
-    }),
   );
 
   let minute = -1;
@@ -132,7 +127,7 @@ export function oauthPrototypeRoutes(config: OAuthPrototype, clock: Clock, authP
     });
 
     routes.get(`/${provider}/callback`, async (c) => {
-      const fail = (result: keyof typeof results) => {
+      const fail = (result: CallbackFailure) => {
         // Возврат из PWA мог открыться в браузере, где ещё есть результат предыдущего прогона.
         deleteCookie(c, sessionCookie, sessionOptions);
         return c.redirect(`${page}?result=${result}`);

@@ -21,6 +21,10 @@ function readDevPort(value: string | undefined): number {
 }
 const devPort = readDevPort(process.env.WEB_PORT);
 
+// Страница прототипа нужна для отдельного ярлыка PWA. API открывает этот файл сборки только под флагом.
+const prototypeHtml = "api/v1/auth/prototype/index.html";
+const prototypeEntry = resolve(import.meta.dirname, prototypeHtml);
+
 export default defineConfig({
   plugins: [
     react(),
@@ -46,12 +50,32 @@ export default defineConfig({
       // данными управляет TanStack Query. Адреса сервера не отдаём страницей-заменой при переходе.
       workbox: {
         globPatterns: ["**/*.{js,css,html,woff2,svg,png,ico,webmanifest}"],
+        // При выключенном прототипе API отвечает 404, поэтому service worker не загружает его HTML при установке.
+        globIgnores: ["**/node_modules/**/*", prototypeHtml],
         navigateFallback: "/index.html",
         navigateFallbackDenylist: [/^\/api\//, /^\/healthz/, /^\/ical\//, /^\/__test\//],
         cleanupOutdatedCaches: true,
       },
     }),
+    {
+      name: "studhub-oauth-prototype-manifest",
+      enforce: "post",
+      transformIndexHtml: {
+        order: "post",
+        handler(html, { filename }) {
+          // VitePWA добавляет общий manifest во все HTML. У тестового входа уже указан свой.
+          return filename === prototypeEntry
+            ? html.replace('<link rel="manifest" href="/manifest.webmanifest">', "")
+            : html;
+        },
+      },
+    },
   ],
+  build: {
+    rolldownOptions: {
+      input: [resolve(import.meta.dirname, "index.html"), prototypeEntry],
+    },
+  },
   resolve: { alias: { "@": resolve(import.meta.dirname, "src") } },
   server: { proxy, port: devPort, strictPort: process.env.WEB_PORT !== undefined },
   preview: { proxy },

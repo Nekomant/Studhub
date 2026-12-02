@@ -91,7 +91,7 @@ export function createApp(deps: AppDeps): OpenAPIHono {
   if (deps.testClock) app.route("/__test", testRoutes({ clock: deps.testClock, jobs: deps.jobs }));
 
   const api = createApiRouter();
-  if (deps.oauthPrototype) api.route("/auth", oauthPrototypeRoutes(deps.oauthPrototype, clock, `${API_PREFIX}/auth`));
+  api.route("/auth", oauthPrototypeRoutes(deps.oauthPrototype, clock, `${API_PREFIX}/auth`, deps.webRoot));
   deps.extraRoutes?.(api, { clock });
   app.route(API_PREFIX, api);
 
