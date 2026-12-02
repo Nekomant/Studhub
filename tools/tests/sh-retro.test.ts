@@ -3,7 +3,7 @@ import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import YAML from "yaml";
 
-// Тесты SH-107 AC-39: агент sh-retro (deepseek-flash, только чтение, классификация причин
+// Тесты SH-107 AC-39: агент sh-retro (gpt-6.2-sol, только чтение, классификация причин
 // и запись в docs/process-retro.md).
 
 const repoRoot = resolve(import.meta.dirname, "../..");
@@ -25,14 +25,11 @@ describe("[SH-107 AC-39] агент sh-retro", () => {
     expect(existsSync(join(repoRoot, AGENT))).toBe(true);
   });
 
-  it("[SH-107 AC-39] frontmatter: name sh-retro, модель deepseek-flash, только чтение", () => {
+  it("[SH-107 AC-39] frontmatter: name sh-retro, только чтение", () => {
     const file = agentFile();
     expect(file).not.toBeNull();
     if (!file) return;
     expect(file.meta.name).toBe("sh-retro");
-    const model = String(file.meta.model ?? "").toLowerCase();
-    expect(model).toContain("deepseek");
-    expect(model).toContain("flash");
     const tools = toolList(file.meta.tools);
     expect(tools.sort()).toEqual(["Bash", "Glob", "Grep", "Read"]);
     expect(tools).not.toContain("Edit");

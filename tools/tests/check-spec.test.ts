@@ -39,6 +39,8 @@ type FixtureTask = {
   append?: Record<string, string>;
   // Строка поля dependencies вместо списка, например " SH-902" (скаляр) или " null".
   rawDependencies?: string;
+  // SH-108: поле «Механизм» — каким инструментом фабрика запускает субагентов задачи.
+  mechanism?: string;
 };
 
 function taskFile(task: FixtureTask): string {
@@ -63,6 +65,7 @@ function taskFile(task: FixtureTask): string {
     )
     .join("\n");
   const deps = task.dependencies?.length ? `\n${task.dependencies.map((d) => `  - ${d}`).join("\n")}` : " []";
+  const mechanism = task.mechanism ? `\nmechanism: ${task.mechanism}` : "";
   return `---
 id: ${task.id}
 title: Задача ${task.id}
@@ -70,7 +73,7 @@ status: ${task.status ?? "Ready"}
 assignee: []
 labels: []
 milestone: ${task.milestone ?? "m-0"}
-dependencies:${task.rawDependencies ?? deps}
+dependencies:${task.rawDependencies ?? deps}${mechanism}
 ---
 
 ## Description
@@ -305,6 +308,43 @@ describe("[SH-092 AC-4] число критериев не проверяетс�
     expect(result.status).toBe(0);
     expect(result.output).toContain("SH-930: OK");
     expect(result.output).not.toContain("ПРЕДУПРЕЖДЕНИЕ");
+  });
+});
+
+describe("[SH-108 AC-7] порог 15 критериев", () => {
+  it("[SH-108 AC-7] 15 критериев не вызывают предупреждение", () => {
+    const fifteen = Array.from({ length: 15 }, (_, i) => `критерий ${i + 1}`);
+    const result = run(setup({ id: "SH-949", criteria: fifteen, plan: [["1–15", "Юнит"]] }), "SH-949");
+    expect(result.status).toBe(0);
+    expect(result.output).not.toContain("ПРЕДУПРЕЖДЕНИЕ");
+  });
+  it("[SH-108 AC-7] 16 критериев с полным планом: предупреждение, код 0", () => {
+    const sixteen = Array.from({ length: 16 }, (_, i) => `критерий ${i + 1}`);
+    const result = run(setup({ id: "SH-950", criteria: sixteen, plan: [["1–16", "Юнит"]] }), "SH-950");
+    expect(result.status).toBe(0);
+    expect(result.output).toContain("SH-950: ошибок 0, предупреждений 1");
+    expect(result.output).toContain("ПРЕДУПРЕЖДЕНИЕ");
+    expect(result.output).toMatch(/15|дроб/i);
+  });
+});
+
+describe("[SH-108 AC-8] поле «Механизм»", () => {
+  it("[SH-108 AC-8] шаблон задачи §4 содержит поле Механизм", () => {
+    const process = read("docs/process.md");
+    const template = process.slice(process.indexOf("## 4."), process.indexOf("## 5."));
+    expect(template).toMatch(/\*\*Механизм\*\*.*codex exec/);
+  });
+  it("[SH-108 AC-8] известное значение codex exec: OK", () => {
+    const result = run(setup({ id: "SH-951", mechanism: "codex exec" }), "SH-951");
+    expect(result.status).toBe(0);
+    expect(result.output).toContain("SH-951: OK");
+  });
+
+  it("[SH-108 AC-8] неизвестное значение отклоняется", () => {
+    const result = run(setup({ id: "SH-952", mechanism: "telegram bot" }), "SH-952");
+    expect(result.status).toBe(1);
+    expect(result.output).toContain("ОШИБКА");
+    expect(result.output).toMatch(/механизм/i);
   });
 });
 

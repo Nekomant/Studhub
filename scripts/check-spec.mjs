@@ -9,10 +9,19 @@
 import { spawnSync } from "node:child_process";
 import { resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { KNOWN_MODELS, LEVELS, normalizeLevel, parseSections, readTasks } from "./lib/backlog-task.mjs";
+import {
+  KNOWN_MECHANISMS,
+  KNOWN_MODELS,
+  LEVELS,
+  normalizeLevel,
+  parseSections,
+  readTasks,
+} from "./lib/backlog-task.mjs";
 import { KNOWN_RIGHTS } from "./lib/factory-tools.mjs";
 
 const REQUIRED_SECTIONS = ["Что нужно сделать", "Зачем", "Контекст", "Не входит", "Контракт", "План тестов"];
+// SH-108: порог числа критериев приёмки — задача крупнее дробится (docs/process.md §4).
+const CRITERIA_LIMIT = 15;
 // Статусы зависимости, при которых задачу в Ready можно брать в работу.
 const DEPENDENCY_STATUSES_OK = new Set(["Done", "In Progress", "Review"]);
 const OWNER_ACTION =
@@ -57,6 +66,10 @@ export function checkTask(task, byId) {
     if (extra.length > 0) errors.push(`в плане тестов есть номера без критериев: ${acList(extra)}`);
   }
 
+  // SH-108: предупреждение при превышении порога критериев (задача крупнее дробится).
+  if (criteria.length > CRITERIA_LIMIT)
+    warnings.push(`критериев ${criteria.length} больше порога ${CRITERIA_LIMIT}: задачу стоит дробить`);
+
   for (const [n, levels] of task.plan ?? []) {
     for (const level of levels) {
       if (normalizeLevel(level) === null) errors.push(`AC-${n}: уровень «${level}» не из списка ${LEVELS.join(", ")}`);
@@ -98,6 +111,10 @@ export function checkTask(task, byId) {
   }
   if (!KNOWN_MODELS.includes(task.model))
     errors.push(`модель: неизвестное значение «${task.model}» (известные: ${KNOWN_MODELS.join(", ")})`);
+
+  // SH-108: поле «Механизм» принимает только известные значения.
+  if (!KNOWN_MECHANISMS.includes(task.mechanism))
+    errors.push(`механизм: неизвестное значение «${task.mechanism}» (известные: ${KNOWN_MECHANISMS.join(", ")})`);
 
   return { errors, warnings };
 }

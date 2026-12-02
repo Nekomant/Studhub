@@ -10,9 +10,9 @@ export function workerAllowed(worktree: string): string[];
 export const RIGHTS: Record<string, string[]>;
 export const KNOWN_RIGHTS: string[];
 export function rightsAllowed(rights?: string[]): string[];
-export type AgentInvocation = { command: "dsh"; args: string[]; prompt: string };
+export type AgentInvocation = { command: "codex"; args: string[]; prompt: string };
 export function agentInvocation(
-  role: "sh-reviewer" | "sh-verifier" | "sh-retro" | "sh-worker",
+  role: "sh-reviewer" | "sh-verifier" | "sh-retro" | "sh-red-tests" | "sh-worker",
   opts?: {
     sessionId?: string;
     worktree?: string;
@@ -21,4 +21,3 @@ export function agentInvocation(
     prompt?: string;
   },
 ): AgentInvocation;
-export const MODEL_PRICE_CNY_PER_MTOK: Record<string, { input: number; output: number }>;

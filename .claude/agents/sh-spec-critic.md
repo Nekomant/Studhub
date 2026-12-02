@@ -2,7 +2,7 @@
 name: sh-spec-critic
 description: "Независимая критика спецификации задачи Studhub SH-NNN перед PR спецификаций. Вызывай из сессии штаба, передавая только ID задачи. Агент первым шагом запускает pnpm spec:check SH-NNN и при ошибках останавливается; иначе читает задачу, связанные задачи и документы, ничего не меняет и возвращает отчёт КРИТИКА SH-NNN."
 tools: Read, Bash, Grep, Glob
-model: deepseek-v4-pro
+model: gpt-6.2-sol
 effort: high
 maxTurns: 60
 color: purple

@@ -24,10 +24,9 @@ const toolList = (value: unknown) =>
   (Array.isArray(value) ? value : String(value).split(",")).map((tool) => String(tool).trim()).filter(Boolean);
 
 describe("[SH-079 AC-1] субагент sh-verifier", () => {
-  it("[SH-079 AC-1] tools без Edit, Write, Skill, Agent и MCP, модель deepseek-flash", () => {
+  it("[SH-079 AC-1] tools без Edit, Write, Skill, Agent и MCP", () => {
     const { meta } = agentFile();
     expect(meta.name).toBe("sh-verifier");
-    expect(meta.model).toBe("deepseek-flash");
     const tools = toolList(meta.tools);
     expect(tools).toContain("Read");
     expect(tools).toContain("Bash");
