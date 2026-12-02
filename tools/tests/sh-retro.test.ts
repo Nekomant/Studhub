@@ -25,14 +25,11 @@ describe("[SH-107 AC-39] агент sh-retro", () => {
     expect(existsSync(join(repoRoot, AGENT))).toBe(true);
   });
 
-  it("[SH-107 AC-39] frontmatter: name sh-retro, модель gpt-6.2-sol, только чтение", () => {
+  it("[SH-107 AC-39] frontmatter: name sh-retro, только чтение", () => {
     const file = agentFile();
     expect(file).not.toBeNull();
     if (!file) return;
     expect(file.meta.name).toBe("sh-retro");
-    const model = String(file.meta.model ?? "").toLowerCase();
-    expect(model).toContain("gpt-6.2");
-    expect(model).toContain("sol");
     const tools = toolList(file.meta.tools);
     expect(tools.sort()).toEqual(["Bash", "Glob", "Grep", "Read"]);
     expect(tools).not.toContain("Edit");

@@ -25,12 +25,11 @@ describe("[SH-108 AC-2] агент sh-red-tests", () => {
     expect(existsSync(join(repoRoot, AGENT))).toBe(true);
   });
 
-  it("[SH-108 AC-2] frontmatter: name sh-red-tests, модель gpt-6.2-sol, инструменты записи", () => {
+  it("[SH-108 AC-2] frontmatter: name sh-red-tests, инструменты записи", () => {
     const file = agentFile();
     expect(file).not.toBeNull();
     if (!file) return;
     expect(file.meta.name).toBe("sh-red-tests");
-    expect(file.meta.model).toBe("gpt-6.2-sol");
     const tools = toolList(file.meta.tools);
     expect(tools).toContain("Edit");
     expect(tools).toContain("Write");

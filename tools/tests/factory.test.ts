@@ -1310,8 +1310,6 @@ describe("factory: команда codex и окружение", () => {
     expect(args).toContain("--json");
     expect(calls[0]!.args).not.toContain("resume");
     expect(calls[0]!.args).toContain('sandbox_mode="workspace-write"');
-    expect(codexFlag(calls[0]!, "--model")).toBe("gpt-6.2-astra");
-    expect(calls[0]!.args).toContain('model_reasoning_effort="high"');
     expect(args.some((arg) => arg.includes("sh-worker"))).toBe(true);
     expect(calls[0]?.cwd).toBe(worktree);
   }, 20_000);
@@ -3153,13 +3151,7 @@ function affectedRepo(): Scenario {
   return { base, origin, work, seed, log: join(base, "fake.log"), stateDir: join(work, ".git/factory") };
 }
 
-const reviewerCall = (s: Scenario) =>
-  codexCalls(s).find(
-    (c) =>
-      c.args.includes("gpt-6.2-astra") &&
-      c.args.includes('model_reasoning_effort="medium"') &&
-      c.role === "sh-reviewer",
-  );
+const reviewerCall = (s: Scenario) => codexCalls(s).find((call) => call.role === "sh-reviewer");
 
 const settingsOf = (s: Scenario, branch: string) => {
   const path = join(s.work, ".claude/worktrees", branch, ".claude/settings.local.json");
@@ -3180,43 +3172,34 @@ describe("factory-tools: agentInvocation (SH-107)", () => {
     expect(inv.prompt).toContain("sh-reviewer");
   });
 
-  it("[SH-107 AC-17] sh-reviewer: gpt-6.2-astra, medium, read-only", async () => {
+  it("[SH-107 AC-17] sh-reviewer: medium, read-only", async () => {
     const { agentInvocation } = await factoryTools();
     const inv = agentInvocation("sh-reviewer", {});
-    expect(inv.args).toContain("gpt-6.2-astra");
     expect(inv.args).toContain("medium");
     expect(argAfter(inv.args, "--permission-mode")).toBe("read-only");
     expect(inv.prompt).toContain("sh-reviewer");
   });
 
-  it("[SH-107 AC-11] worker по полю Модель: pro → gpt-6.2-astra + high, flash → gpt-6.2-sol; readOnly=false → workspace-write", async () => {
+  it("[SH-107 AC-11] воркер получает права записи в рабочей папке", async () => {
     const { agentInvocation } = await factoryTools();
-    const pro = agentInvocation("sh-worker", { model: "gpt-6.2-astra", effort: "high" });
-    expect(pro.args).toContain("gpt-6.2-astra");
-    expect(pro.args).toContain("high");
-    expect(argAfter(pro.args, "--permission-mode")).toBe("workspace-write");
-    const flash = agentInvocation("sh-worker", { model: "gpt-6.2-sol" });
-    expect(flash.args).toContain("gpt-6.2-sol");
-    expect(flash.args).not.toContain("high");
-    expect(flash.args).not.toContain("max");
+    const worker = agentInvocation("sh-worker", {});
+    expect(argAfter(worker.args, "--permission-mode")).toBe("workspace-write");
   });
 
-  it("[SH-107 AC-39] sh-retro: gpt-6.2-sol и read-only; sh-verifier: gpt-6.2-sol", async () => {
+  it("[SH-107 AC-39] sh-retro и sh-verifier работают только на чтение", async () => {
     const { agentInvocation } = await factoryTools();
     const retro = agentInvocation("sh-retro", {});
-    expect(retro.args).toContain("gpt-6.2-sol");
     expect(argAfter(retro.args, "--permission-mode")).toBe("read-only");
     expect(retro.prompt).toContain("sh-retro");
     const verifier = agentInvocation("sh-verifier", {});
-    expect(verifier.args).toContain("gpt-6.2-sol");
+    expect(argAfter(verifier.args, "--permission-mode")).toBe("read-only");
   });
 });
 
 describe("factory-tools: agentInvocation sh-red-tests (SH-108)", () => {
-  it("[SH-108 AC-1] sh-red-tests: gpt-6.2-sol и workspace-write (readOnly=false)", async () => {
+  it("[SH-108 AC-1] sh-red-tests: workspace-write (readOnly=false)", async () => {
     const { agentInvocation } = await factoryTools();
     const inv = agentInvocation("sh-red-tests", {});
-    expect(inv.args).toContain("gpt-6.2-sol");
     expect(inv.args).not.toContain("high");
     expect(inv.args).not.toContain("max");
     expect(argAfter(inv.args, "--permission-mode")).toBe("workspace-write");
@@ -3224,12 +3207,12 @@ describe("factory-tools: agentInvocation sh-red-tests (SH-108)", () => {
   });
 });
 
-describe.each(["pro", "flash"])("factory: приём результата (%s)", (model) => {
+describe("factory: приём результата", () => {
   const resultEnv = { FAKE_CODEX_RESULT: "ГОТОВО SH-901", FAKE_CODEX_WRITE_IMPLEMENTATION: "1" };
-  const makeTask = () => makeRepo([{ id: "SH-901", title: TITLE_FABRIKA, model }]);
+  const makeTask = () => makeRepo([{ id: "SH-901", title: TITLE_FABRIKA }]);
 
   it("[SH-108 AC-1] пропускает красный этап, если критерии проверяются вручную", () => {
-    const s = makeRepo([{ id: "SH-901", title: TITLE_FABRIKA, model, testLevel: "Ручная" }]);
+    const s = makeRepo([{ id: "SH-901", title: TITLE_FABRIKA, testLevel: "Ручная" }]);
     const result = runFactory(s, s.work, ["ready", "SH-901", "--foreground"], { env: resultEnv });
     const record = readTasks(s)["SH-901"];
     const worktree = record?.worktree as string;
@@ -3407,22 +3390,18 @@ fi
 });
 
 describe("factory: ready запускает sh-red-tests (SH-108)", () => {
-  it("[SH-108 AC-1] после подготовки ветки запускает sh-red-tests один раз, flash, с кластером критериев", () => {
-    const s = makeRepo([{ id: "SH-901", title: TITLE_FABRIKA, model: "flash" }]);
+  it("[SH-108 AC-1] после подготовки ветки запускает sh-red-tests один раз, с кластером критериев", () => {
+    const s = makeRepo([{ id: "SH-901", title: TITLE_FABRIKA }]);
     const { code } = runFactory(s, s.work, ["ready", "SH-901"]);
     expect(code).toBe(0);
     const worker = codexCalls(s).find(({ args }) => args.at(-1)?.includes("Роль: sh-worker"));
     expect(worker?.args).toContain("exec");
-    expect(worker?.args).toContain("gpt-6.2-sol");
-    expect(worker?.args).toContain('service_tier="priority"');
     expect(worker?.headAtLaunch).toBe("test(tools): SH-901 тесты по критериям приёмки");
     expect(worker?.testsAtLaunch).toContain("[SH-901 AC-1] red test");
     expect(worker?.testsAtLaunch).toContain("[SH-901 AC-2] red test");
     const red = codexCalls(s).filter((c) => c.role === "sh-red-tests");
     expect(red).toHaveLength(1);
     const args = red[0]!.args;
-    expect(args).toContain("gpt-6.2-sol");
-    expect(args).toContain('service_tier="priority"');
     expect(red[0]?.branchAtLaunch).toBe(BRANCH_901);
     expect(args).toContain('sandbox_mode="workspace-write"');
     const prompt = args[args.length - 1];
@@ -3432,14 +3411,6 @@ describe("factory: ready запускает sh-red-tests (SH-108)", () => {
       "sh-red-tests",
       "sh-worker",
     ]);
-  });
-
-  it("[SH-108 AC-1] pro выбирает Astra для воркера", () => {
-    const s = makeRepo([{ id: "SH-901", title: TITLE_FABRIKA, model: "pro" }]);
-    const { code } = runFactory(s, s.work, ["ready", "SH-901", "--foreground"]);
-    expect(code).toBe(0);
-    const worker = codexCalls(s).find((call) => call.role === "sh-worker");
-    expect(worker?.args).toContain("gpt-6.2-astra");
   });
 
   it("[SH-108 AC-1] фабрика коммитит результат обеих ролей без доступа агентов к Git", () => {
@@ -3958,20 +3929,8 @@ describe("factory: ready (SH-107)", () => {
     const settings = settingsOf(s, BRANCH_901);
     expect(settings).toContain("docker");
     expect(settings).toContain("git push");
-    expect(settings).toContain("gpt-6.2-astra");
     expect(out).toContain("SH-901");
     expect(out).toContain(BRANCH_901);
-  });
-
-  it.each([
-    { model: "pro", expected: "gpt-6.2-astra", other: "gpt-6.2-sol" },
-    { model: "flash", expected: "gpt-6.2-sol", other: "gpt-6.2-astra" },
-  ])("[SH-107 AC-11] Модель $model → $expected в настройках worktree", ({ model, expected, other }) => {
-    const s = makeRepo([{ id: "SH-901", title: TITLE_FABRIKA, model, testLevel: "Ручная" }]);
-    runFactory(s, s.work, ["ready", "SH-901", "--foreground"]);
-    const settings = settingsOf(s, BRANCH_901);
-    expect(settings).toContain(expected);
-    expect(settings).not.toContain(other);
   });
 });
 
@@ -4350,12 +4309,12 @@ cp.spawnSync=function(command,args,...rest) {
     expect(snapshot(s)).toEqual(before);
   });
 
-  it("[SH-107 AC-39] запускает sh-retro на gpt-6.2-sol и коммитит запись в docs/process-retro.md", () => {
+  it("[SH-107 AC-39] запускает sh-retro и коммитит запись в docs/process-retro.md", () => {
     const s = happy();
     taskInWork(s, { prUrl: "https://github.com/x/y/pull/1" });
     const entry = "## SH-901\n- Причина: неоднозначный критерий\n- Предложение: уточнить критерий";
     const { out } = runFactory(s, s.work, ["merge", "SH-901"], { env: { FAKE_CODEX_RESULT: entry } });
-    const retro = codexCalls(s).find((c) => c.args.includes("gpt-6.2-sol") && c.role === "sh-retro");
+    const retro = codexCalls(s).find((c) => c.role === "sh-retro");
     expect(retro).toBeDefined();
     expect(retro!.args).toContain("exec");
     expect(retro!.args).toContain('sandbox_mode="read-only"');

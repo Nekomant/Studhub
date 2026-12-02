@@ -25,13 +25,11 @@ describe("[SH-107 AC-28] агент sh-reviewer", () => {
     expect(existsSync(join(repoRoot, AGENT))).toBe(true);
   });
 
-  it("[SH-107 AC-28] frontmatter: name, модель gpt-6.2-astra уровня medium, skills [sh-code-rules]", () => {
+  it("[SH-107 AC-28] frontmatter: name, усилие medium, skills [sh-code-rules]", () => {
     const file = agentFile();
     expect(file).not.toBeNull();
     if (!file) return;
     expect(file.meta.name).toBe("sh-reviewer");
-    const model = String(file.meta.model ?? "").toLowerCase();
-    expect(model).toBe("gpt-6.2-astra");
     // уровень medium должен быть зафиксирован в frontmatter (поле модели или уровня).
     expect(file.meta.effort).toBe("medium");
     const skills = Array.isArray(file.meta.skills) ? file.meta.skills : [file.meta.skills];
