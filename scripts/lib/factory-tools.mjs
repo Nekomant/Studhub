@@ -187,7 +187,7 @@ export function rightsAllowed(rights = []) {
 // sh-worker берёт модель и уровень из полей задачи «Модель» (pro → gpt-6.2-astra + high, flash → gpt-6.2-sol):
 // вызов агента передаёт их явно через opts.
 const ROLE_CONFIG = {
-  "sh-reviewer": { model: "gpt-6.2-astra", effort: "max", readOnly: true },
+  "sh-reviewer": { model: "gpt-6.2-astra", effort: "medium", readOnly: true },
   "sh-verifier": { model: "gpt-6.2-sol", readOnly: true },
   "sh-retro": { model: "gpt-6.2-sol", readOnly: true },
   // SH-108: красные тесты пишет sh-red-tests на flash; ему нужна запись (workspace-write).

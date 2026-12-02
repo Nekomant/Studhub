@@ -1,11 +1,11 @@
 ---
 name: sh-reviewer
-description: "Ревьюер одной задачи Studhub SH-NNN на gpt-6.2-astra уровня max. Запускается фабрикой отдельным процессом только для чтения. Проверяет дифф на баги, нарушения жёстких правил кода и расхождение с критериями приёмки, печатает вердикт в stdout."
+description: "Ревьюер одной задачи Studhub SH-NNN на gpt-6.2-astra уровня medium. Запускается фабрикой отдельным процессом только для чтения. Проверяет дифф на баги, нарушения жёстких правил кода и расхождение с критериями приёмки, печатает вердикт в stdout."
 tools: Read, Grep, Glob, Bash
 skills:
   - sh-code-rules
 model: gpt-6.2-astra
-effort: max
+effort: medium
 color: red
 ---
 

@@ -3154,7 +3154,12 @@ function affectedRepo(): Scenario {
 }
 
 const reviewerCall = (s: Scenario) =>
-  codexCalls(s).find((c) => c.args.includes("gpt-6.2-astra") && c.args.includes('model_reasoning_effort="max"'));
+  codexCalls(s).find(
+    (c) =>
+      c.args.includes("gpt-6.2-astra") &&
+      c.args.includes('model_reasoning_effort="medium"') &&
+      c.role === "sh-reviewer",
+  );
 
 const settingsOf = (s: Scenario, branch: string) => {
   const path = join(s.work, ".claude/worktrees", branch, ".claude/settings.local.json");
@@ -3175,11 +3180,11 @@ describe("factory-tools: agentInvocation (SH-107)", () => {
     expect(inv.prompt).toContain("sh-reviewer");
   });
 
-  it("[SH-107 AC-17] sh-reviewer: gpt-6.2-astra, max, read-only", async () => {
+  it("[SH-107 AC-17] sh-reviewer: gpt-6.2-astra, medium, read-only", async () => {
     const { agentInvocation } = await factoryTools();
     const inv = agentInvocation("sh-reviewer", {});
     expect(inv.args).toContain("gpt-6.2-astra");
-    expect(inv.args).toContain("max");
+    expect(inv.args).toContain("medium");
     expect(argAfter(inv.args, "--permission-mode")).toBe("read-only");
     expect(inv.prompt).toContain("sh-reviewer");
   });
