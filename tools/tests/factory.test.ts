@@ -202,7 +202,7 @@ if (red && !env.FAKE_CODEX_SKIP_RED_COMMIT) {
   const selected = env.FAKE_RED_HALF === "first" ? tests.slice(0,1) : env.FAKE_RED_HALF === "second" ? tests.slice(1) : tests;
   patch(file, env.FAKE_CODEX_COMMENT_ONLY
     ? "// [" + id + " AC-1] [" + id + " AC-2]"
-    : selected.join("\\n"));
+    : "import { it } from 'vitest';" + selected.join("\\n"));
 }
 if (role === "sh-worker" && env.FAKE_CODEX_WRITE_IMPLEMENTATION) {
   patch("implementation.ts", env.FAKE_FORMAT_AND_GEN ? "export const ready=true" : "export const ready = true;");
@@ -338,6 +338,10 @@ function makeRepo(tasks: FixtureTask[], options: RepoOptions = {}): Scenario {
   for (const role of ["sh-worker", "sh-red-tests", "sh-reviewer", "sh-verifier", "sh-retro"]) {
     writeFileSync(join(seed, ".claude/agents", `${role}.md`), `Роль ${role}.`);
   }
+  writeFileSync(
+    join(seed, "vitest.config.mjs"),
+    `export default { test: { include: ["tools/tests/**/*.test.ts", "packages/ui-tokens/tests/**/*.test.ts"] } };`,
+  );
   writeFileSync(join(seed, "README.md"), "readme\n");
   writeFileSync(join(seed, ".gitignore"), ".env\n.claude/worktrees/\n.claude/settings.local.json\n");
   for (const task of tasks) writeFileSync(join(seed, taskPath(task.id)), taskFile(task));
@@ -1116,7 +1120,7 @@ function prepared(s: Scenario, id = "SH-901", title = TITLE_FABRIKA, branch = BR
   git(s.work, "worktree", "add", "-q", "--no-track", "-b", branch, worktree, "origin/main");
   const result = nodeEvalAll(
     s.work,
-    `m.createTask(${JSON.stringify(id)}, { title: ${JSON.stringify(title)}, branch: ${JSON.stringify(branch)}, worktree: ${JSON.stringify(worktree)}, reason: "ветка и worktree готовы", red_tests_pending: false, red_check_version: 2, red_card_base: ${JSON.stringify(git(worktree, "rev-parse", "HEAD"))}${fields} });`,
+    `m.createTask(${JSON.stringify(id)}, { title: ${JSON.stringify(title)}, branch: ${JSON.stringify(branch)}, worktree: ${JSON.stringify(worktree)}, reason: "ветка и worktree готовы", red_tests_pending: false, red_check_version: 3, red_card_base: ${JSON.stringify(git(worktree, "rev-parse", "HEAD"))}${fields} });`,
   );
   if (result.code !== 0) throw new Error(result.err);
   return { worktree, branch };
@@ -3669,7 +3673,7 @@ require("node:module").syncBuiltinESMExports();
       const path = reason === "исчезнувший коммит" ? "tools/tests/old.test.ts" : "packages/ui-tokens/src/old.test.ts";
       commitFiles(
         worktree,
-        { [path]: "it('[SH-901 AC-1, AC-2] old', () => { expect(actual).toBe(1) });" },
+        { [path]: "import { it } from 'vitest'; it('[SH-901 AC-1, AC-2] old', () => { expect(actual).toBe(1) });" },
         "старый красный коммит",
       );
       const saved = git(worktree, "rev-parse", "HEAD");
@@ -3692,7 +3696,10 @@ require("node:module").syncBuiltinESMExports();
     const { worktree } = prepared(s);
     commitFiles(
       worktree,
-      { "tools/tests/old.test.ts": "it('[SH-901 AC-1, AC-2] old', () => { expect(actual).toBe(1) });" },
+      {
+        "tools/tests/old.test.ts":
+          "import { it } from 'vitest'; it('[SH-901 AC-1, AC-2] old', () => { expect(actual).toBe(1) });",
+      },
       "красные тесты",
     );
     const fields = { stage: "ошибка", red_card_base: git(worktree, "rev-parse", "HEAD"), red_check_version: null };
@@ -3705,6 +3712,10 @@ require("node:module").syncBuiltinESMExports();
   it.each([
     { invoke: "", accepted: false },
     { invoke: "register();", accepted: true },
+    { invoke: "suite('nested', () => register());", accepted: true },
+    { invoke: "if (false) register();", accepted: false },
+    { invoke: "const empty = () => {}; it('[SH-901 AC-1] empty', empty);", accepted: false },
+    { invoke: "it.skip('[SH-901 AC-1] skipped', () => { throw Error() });", accepted: false },
     { invoke: "[1, 2].forEach(register);", accepted: true },
     { invoke: "test.describe(() => { register(); });", accepted: true, playwright: true },
     { invoke: "it('[SH-901 AC-1] empty', () => {});", accepted: false },
@@ -3717,7 +3728,7 @@ require("node:module").syncBuiltinESMExports();
       const source = [
         playwright
           ? "import { test, expect } from '@playwright/test';"
-          : "import { describe, it, expect } from 'vitest';",
+          : "import { describe, suite, it, expect } from 'vitest';",
         `function register() { ${test}('[SH-901 AC-1] hidden', () => { expect(0).toBe(1) }); }`,
         playwright
           ? "test('[SH-901 AC-2] works', () => { expect(0).toBe(2) });"
@@ -3733,6 +3744,47 @@ require("node:module").syncBuiltinESMExports();
       expect(codexCalls(s).map((call) => call.role)).toEqual([accepted ? "sh-worker" : "sh-red-tests"]);
     },
   );
+
+  it("[SH-108 AC-1] собирает указанный тест из снимка Git вместе с его workspace-зависимостью", () => {
+    const s = happy();
+    commitFiles(
+      s.seed,
+      {
+        "vitest.config.mjs":
+          "export default { test: { include: ['apps/web/**/*.test.ts'], globalSetup: ['./setup.mjs'] } };",
+        "setup.mjs": "throw new Error('Запущена подготовка БД');",
+        "apps/web/other.test.ts": "throw new Error('Собран посторонний файл');",
+        "packages/example/package.json": JSON.stringify({
+          name: "@studhub/example",
+          type: "module",
+          exports: "./name.mjs",
+        }),
+        "packages/example/name.mjs": "export const title = '[SH-901 AC-1, AC-2] works';",
+      },
+      "окружение сбора",
+    );
+    git(s.seed, "push", "-q", "origin", "HEAD:main");
+    const { worktree } = prepared(s, "SH-901", TITLE_FABRIKA, BRANCH_901, ", red_tests_pending: true");
+    const file = "apps/web/changed.test.ts";
+    commitFiles(
+      worktree,
+      {
+        [file]:
+          "import {it} from 'vitest'; import {title} from '@studhub/example'; it(title, () => { throw new Error('Запущено тело теста'); });",
+      },
+      "красный коммит",
+    );
+    const scope = join(worktree, "apps/web/node_modules/@studhub");
+    mkdirSync(scope, { recursive: true });
+    symlinkSync(join(worktree, "packages/example"), join(scope, "example"), "dir");
+    writeFileSync(join(worktree, "packages/example/name.mjs"), "throw new Error('Прочитан черновик зависимости');");
+    writeFileSync(join(worktree, file), "throw new Error('Прочитан черновик теста');");
+    const result = runFactory(s, s.work, ["run", "SH-901", "--foreground"], {
+      env: { FAKE_CODEX_SKIP_RED_COMMIT: "1" },
+    });
+    expect(result.code, result.out).toBe(0);
+    expect(codexCalls(s).map((call) => call.role)).toEqual(["sh-worker"]);
+  });
 
   it("[SH-108 AC-1] метки в комментарии не заменяют тесты", () => {
     const s = makeRepo([{ id: "SH-901", title: TITLE_FABRIKA }]);
@@ -3751,7 +3803,10 @@ require("node:module").syncBuiltinESMExports();
     const { worktree } = prepared(s, "SH-901", TITLE_FABRIKA, BRANCH_901, ", red_tests_pending: true");
     commitFiles(
       worktree,
-      { "tools/tests/generated.test.ts": "it('[SH-901 AC-1] red', () => { throw new Error('red') });" },
+      {
+        "tools/tests/generated.test.ts":
+          "import { it } from 'vitest'; it('[SH-901 AC-1] red', () => { throw new Error('red') });",
+      },
       "test: неполный красный коммит",
     );
     const { code, out } = runFactory(s, s.work, ["run", "SH-901", "--foreground"]);

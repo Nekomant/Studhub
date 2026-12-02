@@ -28,7 +28,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import ts from "typescript";
 import { levelNeedsLabel, parseTask, readTasks } from "./lib/backlog-task.mjs";
 import { AgentCommitRejected, finishAgentCommit, prepareAgentTree } from "./lib/factory-agent-commit.mjs";
 import { assertFactoryHooks, factoryHookArgs } from "./lib/factory-codex-hooks.mjs";
@@ -46,6 +45,8 @@ import {
   updateTask,
   withTaskRunLock,
 } from "./lib/factory-state.mjs";
+import { collectVitestNames } from "./lib/factory-test-snapshot.mjs";
+import { addTestLabels, playwrightTestLabels } from "./lib/factory-test-source.mjs";
 import {
   agentInvocation,
   rightsAllowed,
@@ -557,7 +558,7 @@ function canResumeReview(record, kind) {
 }
 
 // Отметки старых правил обнаружения тестов требуют повторной сверки первого коммита.
-const RED_CHECK_VERSION = 2;
+const RED_CHECK_VERSION = 3;
 
 function redCheckIsCurrent(record) {
   if (
@@ -592,8 +593,6 @@ function claimWorker(id, mode) {
       );
     const fresh = mode.kind === "start" || (mode.kind === "continue" && !current.session_ready);
     return {
-      red_tests_pending:
-        current.red_tests_pending === true || (!redCheckIsCurrent(current) && !hasValidRedCommit(current)),
       ...(mode.kind === "answer"
         ? { owner_answer: { text: mode.text, question: lastWorkerResult(id) || current.reason } }
         : {}),
@@ -621,106 +620,16 @@ function requiredTestCriteria(task) {
     .map(({ index }) => index);
 }
 
-function hasValidRedCommit(record) {
-  const task = readTasks(record.worktree).find(({ id }) => id === record.id);
-  if (!task || requiredTestCriteria(task).length === 0) return true;
-  const base = tryGit(["-C", record.worktree, "merge-base", TARGET, "HEAD"]);
-  if (!base.ok) return false;
-  const commits = tryGit(["-C", record.worktree, "rev-list", "--reverse", `${oneLine(base.stdout)}..HEAD`]);
-  const first = oneLine(commits.stdout);
-  if (!commits.ok || !first) return false;
-  const files = tryGit(["-C", record.worktree, "diff-tree", "--no-commit-id", "--name-only", "-r", first]);
-  const paths = files.stdout.trim().split("\n").filter(Boolean);
-  if (!files.ok || !paths.length || !paths.every(isTestFile)) return false;
-  try {
-    assertRedTestCoverage(task, paths, (file) => tryGit(["-C", record.worktree, "show", `${first}:${file}`]).stdout);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function redTestLabels(file, text, id, labels) {
-  if (!/\.(test|spec)\.[cm]?[jt]sx?$/i.test(file)) return;
-  if (file.startsWith("packages/ui-tokens/") && !/^packages\/ui-tokens\/tests\/.+\.test\.ts$/.test(file)) return;
-  if (file.startsWith("tests/e2e/") && !/^tests\/e2e\/src\/.+\.spec\.ts$/.test(file)) return;
-  if (file.startsWith("tools/") && !/^tools\/tests\/.+\.test\.ts$/.test(file)) return;
-  if (file.startsWith("tests/api/") && !/^tests\/api\/src\/.+\.test\.ts$/.test(file)) return;
-  if (!/^(?:apps\/(?:api|web)|packages\/(?:client-core|ui-tokens)|tools|tests\/(?:api|e2e))\//.test(file)) return;
-  const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
-  // При сборе тестов выполняются модуль, вызванные им помощники и функции describe.
-  // Тела самих тестов, хуков и объявленных про запас функций к регистрации не относятся.
-  const visited = new Set();
-  let checker;
-  function localFunction(expr) {
-    if (!expr) return;
-    if (ts.isParenthesizedExpression(expr)) return localFunction(expr.expression);
-    if (ts.isArrowFunction(expr) || ts.isFunctionExpression(expr)) return expr;
-    if (!ts.isIdentifier(expr)) return;
-    if (!checker) {
-      const options = { noResolve: true, noLib: true };
-      const host = ts.createCompilerHost(options);
-      host.getSourceFile = (name) => (name === file ? source : undefined);
-      checker = ts.createProgram([file], options, host).getTypeChecker();
-    }
-    const decl = checker.getSymbolAtLocation(expr)?.valueDeclaration;
-    if (decl && ts.isFunctionDeclaration(decl)) return decl;
-    if (decl && ts.isVariableDeclaration(decl)) {
-      const init = decl.initializer;
-      if (init && (ts.isArrowFunction(init) || ts.isFunctionExpression(init))) return init;
-    }
-  }
-  function visitCallback(fn) {
-    if (!fn?.body || visited.has(fn)) return;
-    visited.add(fn);
-    visit(fn.body);
-  }
-  function visit(node) {
-    if (ts.isFunctionLike(node)) return;
-    if (ts.isCallExpression(node)) {
-      let callee = node.expression;
-      if (ts.isCallExpression(callee)) callee = callee.expression;
-      let enabled = true;
-      let suite = false;
-      while (ts.isPropertyAccessExpression(callee)) {
-        if (callee.name.text === "describe") suite = true;
-        if (["skip", "fixme", "todo", "skipIf", "runIf"].includes(callee.name.text)) enabled = false;
-        callee = callee.expression;
-      }
-      if (ts.isIdentifier(callee)) {
-        if (callee.text === "describe" || (suite && callee.text === "test")) {
-          if (enabled) visitCallback(node.arguments.map(localFunction).find(Boolean));
-          return;
-        }
-        if (["it", "test"].includes(callee.text) && !suite) {
-          const [name, body] = node.arguments;
-          if (!enabled || !name || !ts.isStringLiteralLike(name) || !body) return;
-          const fn = localFunction(body) ?? localFunction(node.arguments[2]);
-          if (fn?.body && ts.isBlock(fn.body) && fn.body.statements.length === 0) return;
-          const match = /^\[(SH-\d+)\s+(AC-\d+(?:\s*,\s*AC-\d+)*)\]/i.exec(name.text);
-          if (match?.[1].toUpperCase() === id) {
-            for (const criterion of match[2].matchAll(/AC-(\d+)/gi)) labels.add(Number(criterion[1]));
-          }
-          return;
-        }
-      }
-      // forEach вызывает переданную функцию при регистрации набора тестов.
-      if (ts.isPropertyAccessExpression(node.expression) && node.expression.name.text === "forEach") {
-        const receiver = node.expression.expression;
-        if (!ts.isArrayLiteralExpression(receiver) || receiver.elements.length > 0) {
-          visitCallback(localFunction(node.arguments[0]));
-        }
-      }
-      visitCallback(localFunction(node.expression));
-    }
-    ts.forEachChild(node, visit);
-  }
-  visit(source);
-}
-
-function assertRedTestCoverage(task, files, contents) {
+function assertRedTestCoverage(task, files, worktree, tree) {
   const labels = new Set();
-  for (const file of files) redTestLabels(file, contents(file), task.id, labels);
+  const vitestFiles = [];
+  for (const file of files) {
+    if (/^tests\/e2e\/src\/.+\.spec\.ts$/.test(file)) {
+      const result = tryGit(["-C", worktree, "show", `${tree}:${file}`]);
+      if (result.ok) playwrightTestLabels(file, result.stdout, task.id, labels);
+    } else if (!file.startsWith("tests/e2e/") && /\.(test|spec)\.[cm]?[jt]sx?$/i.test(file)) vitestFiles.push(file);
+  }
+  for (const name of collectVitestNames(worktree, tree, vitestFiles)) addTestLabels(name, task.id, labels);
   const missing = requiredTestCriteria(task).filter((index) => !labels.has(index));
   if (missing.length)
     throw new Error(`нет тестов с метками ${missing.map((index) => `[${task.id} AC-${index}]`).join(", ")}`);
@@ -908,11 +817,7 @@ function prepareAgentResult(record, result) {
       if (!previous.ok) throw new Error(previous.stderr);
       for (const file of previous.stdout.split("\0").filter(Boolean)) coverageFiles.add(file);
     }
-    assertRedTestCoverage(
-      task,
-      coverageFiles,
-      (file) => tryGit(["-C", record.worktree, "show", `${tree}:${file}`]).stdout,
-    );
+    assertRedTestCoverage(task, coverageFiles, record.worktree, tree);
   } else {
     for (const file of files) {
       const expression = generatedOutputs.get(file);
@@ -987,13 +892,18 @@ async function runWorker(id, primaryFolder, mode = { kind: "start" }) {
     recoverAgentIndex(record);
     if (finishAgentResult(record) === "worker") return true;
     record = readState().tasks[id];
-    const redTestsPending = record.red_tests_pending === true;
-    const previousError = mode.kind === "continue" ? mode.reason : "";
-    if (redTestsPending && !(await prepareBackgroundRedTests(record, primaryFolder, previousError))) return false;
+    // Сбор модулей Vitest проходит после захвата задачи, вне блокировки общего состояния.
+    let needsFreshSession = record.red_tests_pending === true;
+    if (needsFreshSession || !redCheckIsCurrent(record)) {
+      const previousError = mode.kind === "continue" ? mode.reason : "";
+      const red = await prepareBackgroundRedTests(record, primaryFolder, previousError);
+      if (!red) return false;
+      needsFreshSession ||= red === "created";
+    }
     const { head } = agentBaseline(record, "worker");
     const resume =
       record.codex_session_id &&
-      !redTestsPending &&
+      !needsFreshSession &&
       (mode.kind === "answer" || (mode.kind === "continue" && record.session_ready));
     const invocation = workerInvocation(record, mode, resume);
     const result = await runAgent(id, invocation, {
@@ -1329,7 +1239,7 @@ async function prepareBackgroundRedTests(record, primaryFolder, previousError) {
         throw new Error("первый коммит содержит реализацию; исправь историю ветки до продолжения");
       amend = true;
       if (first.stdout.trim().split("\n").length > 1) amend = false;
-      assertRedTestCoverage(task, paths, (file) => tryGit(["-C", record.worktree, "show", `${hash}:${file}`]).stdout);
+      assertRedTestCoverage(task, paths, record.worktree, hash);
       return true;
     };
     try {
@@ -1338,10 +1248,12 @@ async function prepareBackgroundRedTests(record, primaryFolder, previousError) {
         valid = redCommit();
       } catch (error) {
         if (!amend) throw error;
+        previousError = reasonOf(error);
       }
       if (!valid) {
         if (amend && tryGit(["-C", record.worktree, "rev-list", "--count", `${TARGET}..HEAD`]).stdout.trim() !== "1")
           throw new Error("после неполного красного коммита уже есть реализация; исправь историю ветки");
+        if (!record.red_tests_pending) updateTask(id, { red_tests_pending: true });
         const { head } = agentBaseline(record, "red");
         const reply = await runRedTests(record, task, primaryFolder, previousError);
         if (!reply.ok) return fail(reply.reason);
@@ -1349,7 +1261,7 @@ async function prepareBackgroundRedTests(record, primaryFolder, previousError) {
           agent_result: { phase: "red", head, message: `test(tools): ${id} тесты по критериям приёмки`, amend },
         });
         finishAgentResult(record);
-        return true;
+        return "created";
       }
     } catch (error) {
       return fail(reasonOf(error));
@@ -1361,7 +1273,7 @@ async function prepareBackgroundRedTests(record, primaryFolder, previousError) {
     red_card_base: taskHead(record),
     red_check_version: RED_CHECK_VERSION,
   });
-  return true;
+  return "checked";
 }
 
 // ---------------------------------------------------------------------------------------------------------------
