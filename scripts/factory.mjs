@@ -1644,7 +1644,7 @@ function commitMergeFiles(record, entry) {
     writeFileSync(taskPath, nextCard);
     writeFileSync(retroPath, nextRetro);
     const tree = prepareAgentTree(record.worktree, record.approved_head, paths);
-    updateTask(record.id, { pending_merge: { parent: record.approved_head, tree } });
+    updateTask(record.id, { pending_merge: { parent: record.approved_head, tree, paths } });
     git("add", "--", ...paths);
     git("commit", "--only", "-m", `chore(backlog): ${record.id} Merged и ретро`, "--", ...paths);
   } catch (error) {
@@ -1652,6 +1652,7 @@ function commitMergeFiles(record, entry) {
     writeFileSync(taskPath, cardText);
     if (hadRetro) writeFileSync(retroPath, retroText);
     else rmSync(retroPath, { force: true });
+    updateTask(record.id, { pending_merge: null });
     throw error;
   }
   const head = taskHead(record);
@@ -1740,6 +1741,41 @@ async function mergeCommand(id, primaryFolder) {
     return;
   }
 
+  if (!record.merge_head && record.pending_merge && localHead === record.approved_head) {
+    const { parent, tree, paths } = record.pending_merge;
+    if (
+      parent !== localHead ||
+      !paths?.length ||
+      prepareAgentTree(worktree, parent, paths) !== tree ||
+      !tryGit(["-C", worktree, "diff", "--cached", "--quiet", tree, "--", ...paths]).ok
+    )
+      throw new Error(
+        "Слияние прервалось до коммита. Подготовленные файлы отличаются от сохранённых. Сообщи владельцу и уточни, как продолжить.",
+      );
+    const answer = await ask(
+      "Слияние прервалось до коммита. Карточка и ретро подготовлены и сверены. PR не слит. Продолжить с этими файлами после решения владельца? [y/n] ",
+    );
+    if (!/^(y|yes)$/i.test(answer)) {
+      process.exitCode = 1;
+      return;
+    }
+    const result = tryGit([
+      "-C",
+      worktree,
+      "commit",
+      "--only",
+      "-m",
+      `chore(backlog): ${id} Merged и ретро`,
+      "--",
+      ...paths,
+    ]);
+    if (!result.ok) throw new Error(result.stderr);
+    const head = taskHead(record);
+    if (!matchesPendingMerge(record, head))
+      throw new Error("Созданный коммит отличается от сохранённого. Слияние остановлено.");
+    updateTask(id, { merge_head: head, pending_merge: null });
+    record.merge_head = head;
+  }
   if (!record.merge_head || record.merge_head !== taskHead(record)) {
     const task = readTasks(worktree).find((candidate) => candidate.id === id);
     const reviewPath = join(worktree, "docs", `review-${id}.md`);

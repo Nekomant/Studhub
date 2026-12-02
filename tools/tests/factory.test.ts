@@ -3734,6 +3734,10 @@ require("node:module").syncBuiltinESMExports();
     { invoke: "register();", accepted: true },
     { invoke: "suite('nested', () => register());", accepted: true },
     { invoke: "if (false) register();", accepted: false },
+    {
+      invoke: "const importedName = '[SH-901 AC-1] outside'; it(importedName, () => { throw Error() });",
+      accepted: false,
+    },
     { invoke: "const empty = () => {}; it('[SH-901 AC-1] empty', empty);", accepted: false },
     { invoke: "it.skip('[SH-901 AC-1] skipped', () => { throw Error() });", accepted: false },
     { invoke: "[1, 2].forEach(register);", accepted: true },
@@ -3779,7 +3783,7 @@ require("node:module").syncBuiltinESMExports();
           type: "module",
           exports: "./name.mjs",
         }),
-        "packages/example/name.mjs": "export const title = '[SH-901 AC-1, AC-2] works';",
+        "packages/example/name.mjs": "export const title = 'works';",
       },
       "окружение сбора",
     );
@@ -3790,7 +3794,7 @@ require("node:module").syncBuiltinESMExports();
       worktree,
       {
         [file]:
-          "import {it} from 'vitest'; import {title} from '@studhub/example'; it(title, () => { throw new Error('Запущено тело теста'); });",
+          "import {it} from 'vitest'; import {title} from '@studhub/example'; if (title === 'works') it('[SH-901 AC-1, AC-2] works', () => { throw new Error('Запущено тело теста'); });",
       },
       "красный коммит",
     );
@@ -3804,6 +3808,33 @@ require("node:module").syncBuiltinESMExports();
     });
     expect(result.code, result.out).toBe(0);
     expect(codexCalls(s).map((call) => call.role)).toEqual(["sh-worker"]);
+  });
+
+  it("[SH-108 AC-1] сбор Vitest читает снимок и пишет только во временную папку", () => {
+    const s = happy();
+    const { worktree } = prepared(s, "SH-901", TITLE_FABRIKA, BRANCH_901, ", red_tests_pending: true");
+    const privateFile = join(s.base, "private-marker");
+    const gitMarker = join(s.work, ".git", "collection-marker");
+    writeFileSync(privateFile, "control");
+    writeFileSync(gitMarker, "control");
+    const source = [
+      "import {it} from 'vitest'; import assert from 'node:assert/strict';",
+      "import {readFileSync,writeFileSync} from 'node:fs'; import {join} from 'node:path'; import {tmpdir} from 'node:os';",
+      `for (const path of ${JSON.stringify([privateFile, gitMarker, join(worktree, "README.md")])}) {
+        assert.throws(() => readFileSync(path));
+        assert.throws(() => writeFileSync(path,'unexpected'));
+      }`,
+      "const scratch = join(tmpdir(),'scratch'); writeFileSync(scratch,'ok'); assert.equal(readFileSync(scratch,'utf8'),'ok');",
+      "it('[SH-901 AC-1, AC-2] collected', () => { throw Error('red'); });",
+    ].join("\n");
+    commitFiles(worktree, { "tools/tests/isolation.test.ts": source }, "красный коммит");
+    const result = runFactory(s, s.work, ["run", "SH-901", "--foreground"], {
+      env: { FAKE_CODEX_SKIP_RED_COMMIT: "1" },
+    });
+    expect(result.code, result.out).toBe(0);
+    expect(codexCalls(s).map((call) => call.role)).toEqual(["sh-worker"]);
+    expect(readFileSync(privateFile, "utf8")).toBe("control");
+    expect(readFileSync(gitMarker, "utf8")).toBe("control");
   });
 
   it("[SH-108 AC-1] метки в комментарии не заменяют тесты", () => {
@@ -4216,7 +4247,7 @@ describe("factory: merge (SH-107)", () => {
     expect(git(worktree, "log", "-1", "--format=%s")).toBe("работа владельца");
   });
 
-  it("[SH-108 AC-6] повтор слияния узнаёт свой коммит после остановки фабрики", () => {
+  it.each(["add", "commit"])("[SH-108 AC-6] повтор слияния после остановки на git %s", (step) => {
     const s = happy();
     const { worktree } = taskInWork(s, { prUrl: "https://github.com/x/y/pull/1" });
     const approved = git(worktree, "rev-parse", "HEAD");
@@ -4226,18 +4257,26 @@ describe("factory: merge (SH-107)", () => {
       `const cp=require("node:child_process"); const run=cp.spawnSync;
 cp.spawnSync=function(command,args,...rest) {
   const result=run.call(this,command,args,...rest);
-  if(command==="git" && args.includes("commit") && args.includes("--only") && result.status===0) process.exit(91);
+  if(command==="git" && args.includes(${JSON.stringify(step)}) && !rest[0]?.env?.GIT_INDEX_FILE && args.includes("docs/process-retro.md") && result.status===0) process.exit(91);
   return result;
 };require("node:module").syncBuiltinESMExports();`,
     );
     const first = runFactory(s, s.work, ["merge", "SH-901"], { env: { NODE_OPTIONS: "--require " + preload } });
     expect(first.code, first.out).toBe(91);
     const local = git(worktree, "rev-parse", "HEAD");
-    expect(local).not.toBe(approved);
-    const retry = runFactory(s, s.work, ["merge", "SH-901"], { env: { FAKE_PR_HEAD: approved } });
+    if (step === "add") {
+      expect(local).toBe(approved);
+      const paused = runFactory(s, s.work, ["merge", "SH-901"], { input: "n\n", env: { FAKE_PR_HEAD: approved } });
+      expect(paused.out).toContain("Карточка и ретро подготовлены");
+      expect(paused.calls).not.toContain("gh pr merge");
+      expect(codexCalls(s)).toHaveLength(0);
+      expect(git(worktree, "rev-parse", "HEAD")).toBe(approved);
+    } else expect(local).not.toBe(approved);
+    const retry = runFactory(s, s.work, ["merge", "SH-901"], { input: "y\n", env: { FAKE_PR_HEAD: approved } });
     expect(retry.code, retry.out).toBe(0);
     expect(codexCalls(s).some((call) => call.role === "sh-retro")).toBe(false);
-    expect(git(s.work, "rev-parse", "origin/main")).toBe(local);
+    expect(git(s.work, "rev-parse", "origin/main^")).toBe(approved);
+    if (step === "commit") expect(git(s.work, "rev-parse", "origin/main")).toBe(local);
   });
 
   it("[SH-108 AC-6] сохраняет черновики владельца и включает в ретро предыдущие круги", () => {

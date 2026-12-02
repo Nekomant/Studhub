@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import {
+  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -12,6 +13,8 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+
+import { isolatedNode } from "./factory-collection-isolation.mjs";
 
 const factoryRoot = fileURLToPath(new URL("../../", import.meta.url));
 const collector = fileURLToPath(new URL("./factory-vitest-collection.mjs", import.meta.url));
@@ -47,13 +50,22 @@ export function collectVitestNames(worktree, tree, files) {
       }
     }
     const workspacePackages = new Map(packages.map((pkg) => [join(realpathSync(worktree), pkg), join(root, pkg)]));
+    const readDirs = [join(factoryRoot, "node_modules")];
     for (const pkg of packages) {
       let modules = join(worktree, pkg, "node_modules");
       if (!pkg && !existsSync(modules)) modules = join(factoryRoot, "node_modules");
-      if (existsSync(modules)) linkDependencies(modules, join(root, pkg, "node_modules"), workspacePackages);
+      if (existsSync(modules)) {
+        readDirs.push(modules);
+        linkDependencies(modules, join(root, pkg, "node_modules"), workspacePackages);
+      }
     }
     const output = join(temp, "tests.json");
-    execFileSync(process.execPath, [collector, output, ...files], {
+    const script = join(temp, "collect.mjs");
+    copyFileSync(collector, script);
+    copyFileSync(join(factoryRoot, "scripts/lib/factory-test-source.mjs"), join(temp, "factory-test-source.mjs"));
+    symlinkSync(join(factoryRoot, "node_modules"), join(temp, "node_modules"), "dir");
+    const [command, args] = isolatedNode(temp, readDirs, root, [script, output, ...files]);
+    execFileSync(command, args, {
       cwd: root,
       env: { PATH: process.env.PATH, HOME: temp, TMPDIR: temp, NODE_ENV: "test", VITEST: "true" },
       stdio: ["ignore", "pipe", "pipe"],

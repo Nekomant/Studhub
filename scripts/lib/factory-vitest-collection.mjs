@@ -14,7 +14,7 @@ const runner = await createVitest(
 );
 
 // Регистрацию определяет Vitest. По месту регистрации исключаем тест с явно пустой функцией.
-function emptyCallbacks(file) {
+function registeredTitle(file) {
   const source = ts.createSourceFile(file, readFileSync(file, "utf8"), ts.ScriptTarget.Latest, true);
   const localFunction = functionResolver(source);
   function enclosingCall(node, offset) {
@@ -24,12 +24,22 @@ function emptyCallbacks(file) {
       child.pos <= offset && offset < child.end ? enclosingCall(child, offset) : undefined,
     );
   }
-  return (location) => {
+  return (location, name) => {
     if (!location) return false;
     const offset = source.getPositionOfLineAndCharacter(location.line - 1, location.column - 1);
     const call = enclosingCall(source, offset);
     const fn = call?.arguments.slice(1).map(localFunction).find(Boolean);
-    return fn?.body && ts.isBlock(fn.body) && fn.body.statements.length === 0;
+    if (fn?.body && ts.isBlock(fn.body) && fn.body.statements.length === 0) return false;
+    const title = call?.arguments[0];
+    if (!title) return false;
+    const prefix = /^\[SH-\d+\s+AC-\d+(?:\s*,\s*AC-\d+)*\]/i.exec(name)?.[0];
+    if (!prefix) return false;
+    const literal = ts.isTemplateExpression(title) ? title.head : title;
+    return (
+      (ts.isStringLiteralLike(literal) || ts.isTemplateHead(literal)) &&
+      literal.text.startsWith(prefix) &&
+      literal.getText(source).slice(1).startsWith(prefix)
+    );
   };
 }
 
@@ -44,9 +54,9 @@ try {
       for (const suite of [mod, ...mod.children.allSuites()]) {
         for (const error of suite.errors()) errors.push(new Error(relative(root, mod.moduleId) + ": " + error.message));
       }
-      const isEmpty = emptyCallbacks(mod.moduleId);
+      const hasTitle = registeredTitle(mod.moduleId);
       for (const test of mod.children.allTests()) {
-        if (test.result().state !== "skipped" && !isEmpty(test.location)) names.push(test.name);
+        if (test.result().state !== "skipped" && hasTitle(test.location, test.name)) names.push(test.name);
       }
     }
     if (errors.length) throw new Error(errors.map((error) => error.message).join("\n"));

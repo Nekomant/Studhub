@@ -7,7 +7,7 @@ const quote = (value) => "'" + value.replaceAll("'", "'\\''") + "'";
 const handler =
   quote(process.execPath) + " " + quote(fileURLToPath(new URL("../hooks/codex-worker-guard.mjs", import.meta.url)));
 const matchers = {
-  PreToolUse: "^(Bash|exec_command|apply_patch|Edit|Write)$",
+  PreToolUse: "^(Bash|exec_command|apply_patch|Read|Edit|Write)$",
 };
 
 export function factoryHookArgs() {
