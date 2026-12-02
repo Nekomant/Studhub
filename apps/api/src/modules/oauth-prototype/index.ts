@@ -132,7 +132,11 @@ export function oauthPrototypeRoutes(config: OAuthPrototype, clock: Clock, authP
     });
 
     routes.get(`/${provider}/callback`, async (c) => {
-      const fail = (result: keyof typeof results) => c.redirect(`${page}?result=${result}`);
+      const fail = (result: keyof typeof results) => {
+        // Возврат из PWA мог открыться в браузере, где ещё есть результат предыдущего прогона.
+        deleteCookie(c, sessionCookie, sessionOptions);
+        return c.redirect(`${page}?result=${result}`);
+      };
       const attempt = await getSignedCookie(c, secret, attemptCookie);
       deleteCookie(c, attemptCookie, attemptOptions);
       if (attempt === undefined) return fail("missing_cookie");

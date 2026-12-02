@@ -137,6 +137,34 @@ describe("SH-013: прототип OAuth для проверки сессии", 
     expect(request).not.toHaveBeenCalled();
   });
 
+  it("удаляет старую тестовую сессию в браузере, куда вернулась попытка без cookie", async () => {
+    const { app, request } = setup();
+    const browserAttempt = await start(app, "yandex");
+    request
+      .mockResolvedValueOnce(Response.json({ access_token: "yandex-access-token" }))
+      .mockResolvedValueOnce(Response.json({ real_name: "Анна" }));
+    const authenticated = await app.request(`${base}/yandex/callback?code=browser-code&state=${browserAttempt.state}`, {
+      headers: { cookie: browserAttempt.cookie },
+    });
+    const oldSession = authenticated.headers
+      .getSetCookie()
+      .find((header) => header.includes("oauth-prototype-session="));
+    if (!oldSession) throw new Error("Прототип не создал сессию в браузере");
+    expect(await (await app.request(page, { headers: { cookie: oldSession.split(";")[0] ?? "" } })).text()).toContain(
+      "Вы вошли как Анна",
+    );
+
+    const installedAttempt = await start(app, "yandex");
+    const returnedToBrowser = await app.request(
+      `${base}/yandex/callback?code=installed-code&state=${installedAttempt.state}`,
+    );
+    expect(returnedToBrowser.headers.get("location")).toBe(`${page}?result=missing_cookie`);
+    expect(returnedToBrowser.headers.getSetCookie()).toContainEqual(
+      expect.stringMatching(new RegExp(`^__Secure-oauth-prototype-session=; Max-Age=0; Path=${page};`)),
+    );
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+
   it("обрабатывает отказ и ошибку провайдера без сессии и подробностей ответа", async () => {
     const { app, request } = setup();
     const attempt = await start(app, "yandex");
@@ -148,7 +176,9 @@ describe("SH-013: прототип OAuth для проверки сессии", 
     request.mockRejectedValueOnce(new Error("provider returned a private detail"));
     const failed = await app.request(`${base}/yandex/callback?code=fail&state=${attempt.state}`, options);
     expect(failed.headers.get("location")).toBe(`${page}?result=provider_failed`);
-    expect(failed.headers.getSetCookie().every((header) => !header.includes("oauth-prototype-session="))).toBe(true);
+    expect(failed.headers.getSetCookie()).not.toContainEqual(
+      expect.stringMatching(/^__Secure-oauth-prototype-session=[^;]/),
+    );
     expect(await failed.text()).not.toContain("private detail");
   });
 });
