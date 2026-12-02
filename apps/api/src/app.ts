@@ -1,6 +1,7 @@
 import { OpenAPIHono, type z } from "@hono/zod-openapi";
 import { HTTPException } from "hono/http-exception";
 import { healthRoutes } from "./modules/health/index.ts";
+import { type OAuthPrototype, oauthPrototypeRoutes } from "./modules/oauth-prototype/index.ts";
 import { type Clock, type ControllableClock, createSystemClock } from "./platform/clock/index.ts";
 import { ProblemError, problemResponse } from "./platform/errors/problem.ts";
 import type { Jobs } from "./platform/jobs/index.ts";
@@ -24,6 +25,7 @@ export type AppDeps = {
   jobs?: Jobs | undefined;
   // Папка со сборкой SPA. Если задана, приложение раздаёт её файлы и index.html для маршрутов SPA (ТД §2.1).
   webRoot?: string | undefined;
+  oauthPrototype?: OAuthPrototype | undefined;
   // Дополнительные маршруты: получают под-приложение /api/v1 и общие часы (тесты и модули первой задачи).
   extraRoutes?: ((api: OpenAPIHono, context: { clock: Clock }) => void) | undefined;
 };
@@ -89,6 +91,7 @@ export function createApp(deps: AppDeps): OpenAPIHono {
   if (deps.testClock) app.route("/__test", testRoutes({ clock: deps.testClock, jobs: deps.jobs }));
 
   const api = createApiRouter();
+  api.route("/auth", oauthPrototypeRoutes(deps.oauthPrototype, clock, `${API_PREFIX}/auth`, deps.webRoot));
   deps.extraRoutes?.(api, { clock });
   app.route(API_PREFIX, api);
 

@@ -17,6 +17,23 @@ const validEnv = {
 };
 
 describe("конфигурация окружения", () => {
+  it("требует данные OAuth только при включённом прототипе", () => {
+    const env = {
+      ...validEnv,
+      YANDEX_OAUTH_CLIENT_ID: "yandex-app",
+      YANDEX_OAUTH_CLIENT_SECRET: "yandex-secret",
+      VK_OAUTH_CLIENT_ID: "wrong",
+    };
+    expect(loadConfig({ ...env, OAUTH_PROTOTYPE_ENABLED: "0" }).OAUTH_PROTOTYPE_ENABLED).toBe("0");
+    expect(() => loadConfig({ ...env, OAUTH_PROTOTYPE_ENABLED: "1" })).toThrow(/VK_OAUTH_CLIENT_ID: задана неверно/);
+    expect(() => loadConfig({ ...validEnv, OAUTH_PROTOTYPE_ENABLED: "1" })).toThrow(
+      /YANDEX_OAUTH_CLIENT_ID: не задана/,
+    );
+    expect(loadConfig({ ...env, OAUTH_PROTOTYPE_ENABLED: "1", VK_OAUTH_CLIENT_ID: "123" }).VK_OAUTH_CLIENT_ID).toBe(
+      "123",
+    );
+  });
+
   it("[SH-003 AC-2] при полном наборе переменных возвращает разобранную конфигурацию", () => {
     const config = loadConfig(validEnv);
     expect(config.DATABASE_URL).toBe(validEnv.DATABASE_URL);
