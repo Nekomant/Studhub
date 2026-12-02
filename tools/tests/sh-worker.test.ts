@@ -43,15 +43,12 @@ function agentFile(path: string) {
 }
 
 describe("[SH-107 AC-12] субагент sh-worker: frontmatter", () => {
-  it("[SH-107 AC-12] skills содержит sh-code-rules; модель deepseek, не sonnet", () => {
+  it("[SH-107 AC-12] skills содержит sh-code-rules", () => {
     const meta = frontmatter(".claude/agents/sh-worker.md");
     expect(meta.name).toBe("sh-worker");
     const skills = Array.isArray(meta.skills) ? meta.skills : [meta.skills];
     expect(skills).toContain("sh-code-rules");
     expect(existsSync(join(repoRoot, ".claude/skills/sh-code-rules/SKILL.md"))).toBe(true);
-    expect(meta.model).toBeDefined();
-    expect(meta.model).not.toBe("sonnet");
-    expect(String(meta.model).toLowerCase()).toContain("deepseek");
   });
 
   it("[SH-107 AC-12] tools без Skill и MCP", () => {

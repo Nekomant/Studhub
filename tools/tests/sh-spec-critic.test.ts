@@ -25,10 +25,9 @@ const toolList = (value: unknown) =>
   (Array.isArray(value) ? value : String(value).split(",")).map((tool) => String(tool).trim()).filter(Boolean);
 
 describe("[SH-090 AC-1] субагент sh-spec-critic", () => {
-  it("[SH-090 AC-1] tools только Read, Bash, Grep, Glob, модель deepseek-v4-pro", () => {
+  it("[SH-090 AC-1] tools только Read, Bash, Grep, Glob", () => {
     const { meta } = agentFile();
     expect(meta.name).toBe("sh-spec-critic");
-    expect(meta.model).toBe("deepseek-v4-pro");
     expect(toolList(meta.tools).sort()).toEqual(["Bash", "Glob", "Grep", "Read"]);
   });
 

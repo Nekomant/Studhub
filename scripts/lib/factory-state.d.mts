@@ -6,7 +6,7 @@ export const LOCK_STALE_MS: number;
 export class StateBusyError extends Error {}
 export function stateDir(cwd?: string): string;
 export const emptyState: () => { tasks: Record<string, unknown> };
-export function readState(): { tasks: Record<string, Record<string, unknown>> };
+export function readState(cwd?: string): { tasks: Record<string, Record<string, unknown>> };
 export function logLine(id: string, text: string): void;
 export function newTask(id: string, fields?: Record<string, unknown>): Record<string, unknown>;
 export function createTask(id: string, fields?: Record<string, unknown>): Record<string, unknown>;

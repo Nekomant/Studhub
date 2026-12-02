@@ -8,6 +8,7 @@ import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import {
   appendFileSync,
+  existsSync,
   mkdirSync,
   readFileSync,
   renameSync,
@@ -91,15 +92,15 @@ export function stateDir(cwd = process.cwd()) {
   return dir;
 }
 
-const stateFile = () => join(stateDir(), "state.json");
+const stateFile = (cwd) => join(stateDir(cwd), "state.json");
 const lockDir = () => join(stateDir(), "state.lock");
 
 export const emptyState = () => ({ tasks: {} });
 
 // Состояние без блокировки: запись атомарная, читатель видит либо старый файл, либо новый.
-export function readState() {
+export function readState(cwd) {
   try {
-    const parsed = JSON.parse(readFileSync(stateFile(), "utf8"));
+    const parsed = JSON.parse(readFileSync(stateFile(cwd), "utf8"));
     return { ...emptyState(), ...parsed, tasks: parsed.tasks ?? {} };
   } catch (error) {
     if (error.code === "ENOENT") return emptyState();
@@ -169,6 +170,29 @@ function withState(change) {
     return result;
   } finally {
     releaseLock(token);
+  }
+}
+
+// next и merge используют общую блокировку задачи, не меняя её карточку состояния.
+export async function withTaskRunLock(id, owner, alive, run) {
+  const dir = join(stateDir(), id);
+  const file = join(dir, "review-process.json");
+  const token = takeLock();
+  try {
+    mkdirSync(dir, { recursive: true });
+    if (existsSync(file) && alive(JSON.parse(readFileSync(file, "utf8"))))
+      throw new Error("проверки или слияние задачи уже выполняются");
+    const temp = `${file}.${process.pid}.tmp`;
+    writeFileSync(temp, JSON.stringify(owner));
+    renameSync(temp, file);
+  } finally {
+    releaseLock(token);
+  }
+  try {
+    return await run();
+  } finally {
+    // Только этот живой процесс мог занять блокировку; после его гибели новый запуск заменит файл.
+    unlinkSync(file);
   }
 }
 

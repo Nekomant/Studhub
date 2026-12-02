@@ -134,6 +134,10 @@ jobs:
         if: ${{ needs.mode.outputs.mode == 'full' && !cancelled() && steps.install.outcome == 'success' }}
         run: pnpm test:api
 
+      - name: Изоляция сборщика Vitest
+        if: ${{ needs.mode.outputs.mode == 'full' && !cancelled() && steps.install.outcome == 'success' }}
+        run: command -v bwrap || sudo apt-get install -y bubblewrap
+
       # API-тесты уже прошли предыдущим шагом, поэтому их проект здесь пропускаем.
       - name: Vitest на Postgres 18
         if: ${{ needs.mode.outputs.mode == 'full' && !cancelled() && steps.install.outcome == 'success' }}
