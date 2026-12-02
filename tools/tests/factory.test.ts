@@ -1612,7 +1612,10 @@ describe("factory-tools и запуск: замечания ревью SH-098", 
   }, 20_000);
 
   it("[SH-098 AC-16] два _worker одновременно при одном чужом живом процессе: codex запускает один", async () => {
-    const s = happy();
+    const s = makeRepo([
+      { id: "SH-901", title: TITLE_FABRIKA },
+      { id: "SH-902", title: TITLE_FABRIKA },
+    ]);
     prepared(s);
     prepared(s, "SH-902", TITLE_FABRIKA, "sh-902-second");
     const other = await liveProcess();
