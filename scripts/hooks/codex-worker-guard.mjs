@@ -50,6 +50,13 @@ function protectedFile(path) {
   );
 }
 
+function checkRead(path) {
+  if (typeof path !== "string" || !path || protectedFile(path)) deny("Чтение закрытых файлов запрещено");
+  const file = resolve(cwd, path);
+  if (lstatSync(file, { throwIfNoEntry: false }) && protectedFile(realpathSync(file)))
+    deny("Чтение закрытых файлов запрещено");
+}
+
 if (shell) {
   const command = arg.command ?? arg.cmd;
   if (typeof command !== "string" || /[\r\n;&|<>`$()]/.test(command)) deny("Составные команды воркеру запрещены");
@@ -59,20 +66,23 @@ if (shell) {
   const readsFile = ["head", "tail", "wc"].includes(name);
   for (const word of words) {
     if (protectedFile(word) || (readsFile && /[*?[~{}]/.test(word))) deny("Чтение закрытых файлов запрещено");
-    if (readsFile && !word.startsWith("-")) {
-      const file = resolve(cwd, word);
-      if (lstatSync(file, { throwIfNoEntry: false }) && protectedFile(realpathSync(file)))
-        deny("Чтение закрытых файлов запрещено");
-    }
+    if (readsFile && !word.startsWith("-")) checkRead(word);
   }
   const allowed = WORKER_ALLOWED.filter(
     (rule) => !/^Bash\((?:backlog|git (?:add|commit|push|switch|branch|fetch|mv|rm|restore))/.test(rule),
   );
-  if (
-    !allowed.some((rule) => matchesRule(rule, command)) ||
-    WORKER_DISALLOWED.some((rule) => matchesRule(rule, command))
-  )
-    deny("Команда не входит в права воркера фабрики");
+  // Только явные публичные шаблоны с обычными параметрами чтения. Остальные запреты остаются в силе.
+  const templatesOnly =
+    readsFile &&
+    words.some((word) => publicEnv.has(basename(word))) &&
+    words.every((word) => publicEnv.has(basename(word)) || /^(?:--|-[nclwq]|-?\d+)$/.test(word));
+  const denied = WORKER_DISALLOWED.some((rule) => {
+    if (templatesOnly && (rule === "Bash(* .env*)" || rule === "Bash(* */.env*)")) return false;
+    return matchesRule(rule, command);
+  });
+  if (!allowed.some((rule) => matchesRule(rule, command)) || denied) deny("Команда не входит в права воркера фабрики");
+} else if (tool === "Read") {
+  checkRead(arg.file_path ?? arg.path);
 } else if (["apply_patch", "Edit", "Write"].includes(tool)) {
   const root = realpathSync(process.env.STUDHUB_FACTORY_WORKTREE ?? process.cwd());
   function canonical(path) {

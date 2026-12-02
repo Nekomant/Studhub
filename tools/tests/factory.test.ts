@@ -2654,6 +2654,23 @@ describe("factory: drop", () => {
     expect(snapshot(s)).toEqual(before);
   }, 20_000);
 
+  it("[SH-108 AC-10] drop сохраняет задачу с живым дочерним воркером", async () => {
+    const s = happy();
+    const live = await liveProcess();
+    const { worktree, branch } = onStage(
+      s,
+      "в работе",
+      `, agent_process: { pid: ${live.pid}, pid_started_at: ${JSON.stringify(live.startedAt)} }`,
+    );
+    const result = runFactory(s, s.work, ["drop", "SH-901"], { input: "y\n", settle: false });
+    expect(result.code).toBe(1);
+    expect(result.out).toContain(String(live.pid));
+    expect(result.out).not.toContain("[y/n]");
+    expect(readTasks(s)["SH-901"]?.stage).toBe("ошибка");
+    expect(existsSync(worktree)).toBe(true);
+    expect(branchesOf(s.work)).toContain(branch);
+  });
+
   it("[SH-094 AC-8] drop без записи: причина, код 1", () => {
     const s = happy();
 
@@ -4072,12 +4089,21 @@ describe("factory: next — ревьюер (SH-107)", () => {
 describe("factory: next — CI и этапы (SH-107)", () => {
   it("[SH-107 AC-21] красный CI: «доработать» с логом ошибок", () => {
     const s = happy();
-    taskInWork(s);
+    const { worktree } = taskInWork(s);
+    const reviewed = git(worktree, "rev-parse", "HEAD");
     const { out } = runFactory(s, s.work, ["next", "SH-901"], {
       env: { FAKE_CODEX_RESULT: "чисто", FAKE_GH_CHECKS: '{"state":"FAILURE","log":"сбой сборки"}' },
     });
     expect(out.trim().split("\n")[0]).toBe("доработать");
     expect(out).toMatch(/сбой сборки|FAILURE|ошиб/);
+    commitFiles(worktree, { "src/fix.ts": "export const fix = true;" }, "исправление CI");
+    const retry = runFactory(s, s.work, ["next", "SH-901"]);
+    expect(retry.out).toContain("PR готов");
+    const prompt = codexCalls(s)
+      .find((call) => call.role === "sh-reviewer")
+      ?.args.at(-1);
+    expect(prompt).toContain(reviewed);
+    expect(prompt).toMatch(/Последний отчёт: .*\d+-reviewer\.json/);
   });
 
   it("[SH-107 AC-22] зелёный CI: состояние «готов к ревью» и «PR готов, замечаний: N»", () => {
@@ -4185,6 +4211,30 @@ describe("factory: merge (SH-107)", () => {
     expect(result.code).toBe(1);
     expect(result.calls).not.toContain("gh pr merge");
     expect(git(worktree, "log", "-1", "--format=%s")).toBe("работа владельца");
+  });
+
+  it("[SH-108 AC-6] повтор слияния узнаёт свой коммит после остановки фабрики", () => {
+    const s = happy();
+    const { worktree } = taskInWork(s, { prUrl: "https://github.com/x/y/pull/1" });
+    const approved = git(worktree, "rev-parse", "HEAD");
+    const preload = join(s.base, "stop-merge.cjs");
+    writeFileSync(
+      preload,
+      `const cp=require("node:child_process"); const run=cp.spawnSync;
+cp.spawnSync=function(command,args,...rest) {
+  const result=run.call(this,command,args,...rest);
+  if(command==="git" && args.includes("commit") && args.includes("--only") && result.status===0) process.exit(91);
+  return result;
+};require("node:module").syncBuiltinESMExports();`,
+    );
+    const first = runFactory(s, s.work, ["merge", "SH-901"], { env: { NODE_OPTIONS: "--require " + preload } });
+    expect(first.code, first.out).toBe(91);
+    const local = git(worktree, "rev-parse", "HEAD");
+    expect(local).not.toBe(approved);
+    const retry = runFactory(s, s.work, ["merge", "SH-901"], { env: { FAKE_PR_HEAD: approved } });
+    expect(retry.code, retry.out).toBe(0);
+    expect(codexCalls(s).some((call) => call.role === "sh-retro")).toBe(false);
+    expect(git(s.work, "rev-parse", "origin/main")).toBe(local);
   });
 
   it("[SH-108 AC-6] сохраняет черновики владельца и включает в ретро предыдущие круги", () => {

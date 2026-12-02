@@ -57,8 +57,16 @@ describe("Codex: права воркера фабрики", () => {
   it("[SH-108 AC-1] проверяет пути патча, включая назначение переноса", () => {
     expect(decision("Write", { file_path: ".env" })).toBe("deny");
     expect(decision("Edit", { file_path: "cert.pem" })).toBe("deny");
-    for (const file of [".env.example", "infra/.env.prod.example"])
+    for (const file of [".env", "infra/.env.prod", ".env.staging"]) {
+      expect(decision("Bash", { command: `head ${file}` })).toBe("deny");
+      expect(decision("Read", { file_path: file })).toBe("deny");
+      expect(decision("Edit", { file_path: file })).toBe("deny");
+    }
+    for (const file of [".env.example", "infra/.env.prod.example"]) {
+      expect(decision("Bash", { command: `head -n 5 ${file}` })).toBe("allow");
+      expect(decision("Read", { file_path: file })).toBe("allow");
       expect(decision("Edit", { file_path: file })).toBe("allow");
+    }
     for (const file of ["cert.pem", "id_rsa_test"]) expect(decision("Bash", { command: `head ${file}` })).toBe("deny");
     const patch = "*** Begin Patch\n*** Update File: README.md\n+См. backlog/tasks/\n*** End Patch";
     expect(decision("apply_patch", { input: patch })).toBe("allow");

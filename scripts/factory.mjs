@@ -1473,7 +1473,7 @@ async function nextCommand(id, primaryFolder) {
   }
 
   const attempt = randomUUID();
-  updateTask(id, { approved_head: null, merge_head: null, next_attempt: attempt });
+  updateTask(id, { approved_head: null, merge_head: null, pending_merge: null, next_attempt: attempt });
   const head = taskHead(record);
   const assertCurrent = () => {
     const status = tryGit(["-C", worktree, "status", "--porcelain=v1", "--no-renames", "-z", "--untracked-files=all"]);
@@ -1529,7 +1529,7 @@ async function nextCommand(id, primaryFolder) {
 
   const reviewer = agentInvocation("sh-reviewer", {
     sessionId: randomUUID(),
-    prompt: `sh-reviewer Проверь ${id}` + (record.round ? repeatReviewContext(record) : ""),
+    prompt: `sh-reviewer Проверь ${id}` + (record.reviewed_head || record.round ? repeatReviewContext(record) : ""),
   });
   const reviewResult = runAgent(id, reviewer, {
     worktree,
@@ -1537,7 +1537,7 @@ async function nextCommand(id, primaryFolder) {
     role: "sh-reviewer",
   });
   assertCurrent();
-  saveReply(id, "reviewer", reviewResult.stdout);
+  const reviewArchive = saveReply(id, "reviewer", reviewResult.stdout);
   const reply = parseAgentReply(reviewResult);
   addTokens(id, "reviewer", reply.usage);
   if (!reply.ok) {
@@ -1551,6 +1551,7 @@ async function nextCommand(id, primaryFolder) {
     const file = writeReviewFile(record, reply.result);
     updateTask(id, (task) => ({
       reviewed_head: head,
+      review_archive: reviewArchive,
       round: (task.round ?? 0) + 1,
       remarks_count: (task.remarks_count ?? 0) + verdict.count,
     }));
@@ -1565,6 +1566,7 @@ async function nextCommand(id, primaryFolder) {
   }
 
   assertCurrent();
+  updateTask(id, { reviewed_head: head, review_archive: reviewArchive });
   if (!pushBranch(record, head)) throw new Error("не удалось отправить ветку задачи");
   const prUrl = record.pr_url || createPr(record);
   updateTask(id, { pr_url: prUrl });
@@ -1598,7 +1600,7 @@ function repeatReviewContext(record) {
     : [];
   return [
     ` Это повторное ревью${record.reviewed_head ? ` после ${record.reviewed_head}` : ""}.`,
-    `Последний отчёт: docs/review-${record.id}.md. Ответы всех кругов в ${dir}: ${archives.join(", ")}.`,
+    `Последний отчёт: ${record.review_archive ?? `docs/review-${record.id}.md`}. Ответы всех кругов в ${dir}: ${archives.join(", ")}.`,
     existsSync(join(record.worktree, index)) ? `Указатель, включая отдельные ревью: ${index}.` : "",
     "Сопоставь исходные пункты с текущими изменениями по правилам повторного ревью.",
   ]
@@ -1641,6 +1643,8 @@ function commitMergeFiles(record, entry) {
   try {
     writeFileSync(taskPath, nextCard);
     writeFileSync(retroPath, nextRetro);
+    const tree = prepareAgentTree(record.worktree, record.approved_head, paths);
+    updateTask(record.id, { pending_merge: { parent: record.approved_head, tree } });
     git("add", "--", ...paths);
     git("commit", "--only", "-m", `chore(backlog): ${record.id} Merged и ретро`, "--", ...paths);
   } catch (error) {
@@ -1651,16 +1655,19 @@ function commitMergeFiles(record, entry) {
     throw error;
   }
   const head = taskHead(record);
-  const changed = git("diff", "--name-only", "-z", record.approved_head, head).split("\0").filter(Boolean);
-  if (
-    git("rev-parse", `${head}^`).trim() !== record.approved_head ||
-    git("show", `${head}:${paths[0]}`) !== nextCard ||
-    git("show", `${head}:${paths[1]}`) !== nextRetro ||
-    changed.some((path) => !paths.includes(path))
-  ) {
+  if (!matchesPendingMerge(readState().tasks[record.id], head))
     throw new Error("коммит статуса и ретро отличается от ожидаемого; отправка отменена");
-  }
   return head;
+}
+
+function matchesPendingMerge(record, head) {
+  const pending = record.pending_merge;
+  if (!pending || pending.parent !== record.approved_head) return false;
+  const commit = tryGit(["-C", record.worktree, "show", "-s", "--format=%P%n%T%n%s", head]);
+  return (
+    commit.ok &&
+    commit.stdout.trimEnd() === `${pending.parent}\n${pending.tree}\nchore(backlog): ${record.id} Merged и ретро`
+  );
 }
 
 function prHead(record, url) {
@@ -1716,6 +1723,11 @@ async function mergeCommand(id, primaryFolder) {
   }
   const worktree = record.worktree;
   if (!record.pr_url || !record.approved_head) throw new Error("нет одобренной вершины PR: повтори factory next");
+  const localHead = taskHead(record);
+  if (!record.merge_head && matchesPendingMerge(record, localHead)) {
+    record.merge_head = localHead;
+    updateTask(id, { merge_head: localHead, pending_merge: null });
+  }
   const remoteHead = prHead(record, record.pr_url);
   const factoryHead = record.merge_head && record.merge_head === taskHead(record);
   const expectedRemote = factoryHead ? [record.approved_head, record.merge_head] : [record.approved_head];
@@ -1754,7 +1766,7 @@ async function mergeCommand(id, primaryFolder) {
     if (taskHead(record) !== record.approved_head || readState().tasks[id]?.approved_head !== record.approved_head)
       throw new Error("одобренная вершина изменилась во время ретро");
     const merged = commitMergeFiles(record, retroReply.result);
-    updateTask(id, { merge_head: merged });
+    updateTask(id, { merge_head: merged, pending_merge: null });
   }
   const head = readState().tasks[id]?.merge_head;
   if (!head || head !== taskHead(record)) throw new Error("вершина изменилась после коммита фабрики");
@@ -1978,6 +1990,11 @@ async function dropCommand(id) {
   }
   if (isAlive(record)) {
     process.stdout.write(`${id}: не снята, у записи живой процесс ${record.pid}\n`);
+    process.exitCode = 1;
+    return;
+  }
+  if (isAlive(record.agent_process)) {
+    process.stdout.write(`${id}: не снята, процесс Codex ${record.agent_process.pid} ещё работает\n`);
     process.exitCode = 1;
     return;
   }
