@@ -3927,15 +3927,15 @@ describe("factory: ready (SH-107)", () => {
     expect(out).toContain(BRANCH_901);
   });
 
-  it("[SH-107 AC-11] Модель pro → gpt-6.2-astra в настройках worktree, flash → gpt-6.2-sol", () => {
-    const pro = makeRepo([{ id: "SH-901", title: TITLE_FABRIKA, model: "pro" }]);
-    runFactory(pro, pro.work, ["ready", "SH-901"]);
-    expect(settingsOf(pro, BRANCH_901)).toContain("gpt-6.2-astra");
-
-    const flash = makeRepo([{ id: "SH-901", title: TITLE_FABRIKA, model: "flash" }]);
-    runFactory(flash, flash.work, ["ready", "SH-901"]);
-    expect(settingsOf(flash, BRANCH_901)).toContain("gpt-6.2-sol");
-    expect(settingsOf(flash, BRANCH_901)).not.toContain("gpt-6.2-astra");
+  it.each([
+    { model: "pro", expected: "gpt-6.2-astra", other: "gpt-6.2-sol" },
+    { model: "flash", expected: "gpt-6.2-sol", other: "gpt-6.2-astra" },
+  ])("[SH-107 AC-11] Модель $model → $expected в настройках worktree", ({ model, expected, other }) => {
+    const s = makeRepo([{ id: "SH-901", title: TITLE_FABRIKA, model, testLevel: "Ручная" }]);
+    runFactory(s, s.work, ["ready", "SH-901", "--foreground"]);
+    const settings = settingsOf(s, BRANCH_901);
+    expect(settings).toContain(expected);
+    expect(settings).not.toContain(other);
   });
 });
 
