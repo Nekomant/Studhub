@@ -8,5 +8,7 @@ export const securityHeaders: MiddlewareHandler = async (c, next) => {
   await next();
   c.res.headers.set("Content-Security-Policy", CONTENT_SECURITY_POLICY);
   c.res.headers.set("X-Content-Type-Options", "nosniff");
-  c.res.headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
+  if (!c.res.headers.has("Referrer-Policy")) {
+    c.res.headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
+  }
 };

@@ -40,7 +40,24 @@ if (config) {
   const jobs = createJobs({ databaseUrl: config.DATABASE_URL, logger });
   jobs.define(heartbeatJob);
   if (config.APP_MODE === "test") defineTestJobs(jobs);
-  const app = createApp({ logger, checkDb: () => health.ping(), testClock, jobs, webRoot: config.WEB_ROOT });
+  const oauthPrototype =
+    config.OAUTH_PROTOTYPE_ENABLED === "1" &&
+    config.YANDEX_OAUTH_CLIENT_ID &&
+    config.YANDEX_OAUTH_CLIENT_SECRET &&
+    config.VK_OAUTH_CLIENT_ID
+      ? {
+          yandex: { clientId: config.YANDEX_OAUTH_CLIENT_ID, clientSecret: config.YANDEX_OAUTH_CLIENT_SECRET },
+          vk: { clientId: config.VK_OAUTH_CLIENT_ID },
+        }
+      : undefined;
+  const app = createApp({
+    logger,
+    checkDb: () => health.ping(),
+    testClock,
+    jobs,
+    webRoot: config.WEB_ROOT,
+    oauthPrototype,
+  });
 
   const server = serve({ fetch: app.fetch, port }, (info) => {
     logger.info({ port: info.port }, "API запущен");

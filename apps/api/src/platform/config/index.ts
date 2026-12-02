@@ -21,10 +21,23 @@ export const configSchema = z
     S3_BUCKET: z.string().min(3),
     S3_ACCESS_KEY_ID: z.string().min(1),
     S3_SECRET_ACCESS_KEY: z.string().min(1),
+    OAUTH_PROTOTYPE_ENABLED: z.enum(["0", "1"]).optional(),
+    YANDEX_OAUTH_CLIENT_ID: z.string().trim().optional(),
+    YANDEX_OAUTH_CLIENT_SECRET: z.string().trim().optional(),
+    VK_OAUTH_CLIENT_ID: z.string().trim().optional(),
   })
   .refine((config) => !(config.APP_MODE === "test" && config.NODE_ENV === "production"), {
     path: ["APP_MODE"],
     message: "APP_MODE=test запрещён при NODE_ENV=production: тестовые маршруты не должны попасть в prod",
+  })
+  .superRefine((config, ctx) => {
+    if (config.OAUTH_PROTOTYPE_ENABLED !== "1") return;
+    for (const key of ["YANDEX_OAUTH_CLIENT_ID", "YANDEX_OAUTH_CLIENT_SECRET", "VK_OAUTH_CLIENT_ID"] as const) {
+      if (!config[key]) ctx.addIssue({ code: "custom", path: [key], message: "нужна для прототипа OAuth" });
+    }
+    if (config.VK_OAUTH_CLIENT_ID && !/^[0-9]+$/.test(config.VK_OAUTH_CLIENT_ID)) {
+      ctx.addIssue({ code: "custom", path: ["VK_OAUTH_CLIENT_ID"], message: "ожидается числовой идентификатор" });
+    }
   });
 
 export type Config = z.infer<typeof configSchema>;
