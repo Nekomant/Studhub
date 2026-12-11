@@ -127,6 +127,23 @@ it("[SH-016 AC-1] миграции создают таблицы и ограни
     [[...uuidKeys, "session"]],
   );
   expect(primaryKeys).toEqual([...uuidKeys, "session"].sort().map((table_name) => ({ table_name, column_name: "id" })));
+  const columnTypes = await query(
+    `SELECT table_name, column_name, data_type, character_maximum_length
+     FROM information_schema.columns
+     WHERE table_schema = 'public'
+       AND ((table_name = 'session' AND column_name = 'expires_at')
+         OR (table_name = 'workspace' AND column_name = 'default_currency'))
+     ORDER BY table_name, column_name`,
+  );
+  expect(columnTypes).toEqual([
+    {
+      table_name: "session",
+      column_name: "expires_at",
+      data_type: "timestamp with time zone",
+      character_maximum_length: null,
+    },
+    { table_name: "workspace", column_name: "default_currency", data_type: "character", character_maximum_length: 3 },
+  ]);
 
   const [user] = await query(
     `INSERT INTO "user" (display_name, timezone) VALUES ('Тест миграции', 'Europe/Samara') RETURNING id, email`,
@@ -277,6 +294,7 @@ it("[SH-016 AC-3] cookie и Bearer открывают сессию, в БД ос
 it("[SH-016 AC-4] при остатке 44 дня сессия и cookie продлеваются на 90 дней, при 46 днях срок прежний", async () => {
   await setClock();
   const { token, userId } = await issueSession("cookie");
+  const bearer = await issueSession("bearer");
   const authenticated = { headers: cookieHeaders(token) };
   const originalExpiry = afterDays(90);
 
@@ -285,6 +303,9 @@ it("[SH-016 AC-4] при остатке 44 дня сессия и cookie про�
   expect(unchanged.status).toBe(200);
   expect(sessionCookie(unchanged)).toBeUndefined();
   expect(await sessionExpirations(userId)).toEqual([{ expires_at: originalExpiry }]);
+  const unchangedBearer = await testApp().client.GET(ME, { headers: bearerHeaders(bearer.token) });
+  expect(unchangedBearer.response.status).toBe(200);
+  expect(await sessionExpirations(bearer.userId)).toEqual([{ expires_at: originalExpiry }]);
 
   const renewalTime = afterDays(46);
   await setClock(renewalTime);
@@ -293,6 +314,10 @@ it("[SH-016 AC-4] при остатке 44 дня сессия и cookie про�
   expectPersistentCookie(sessionCookie(renewed), renewalTime);
   expect(sessionCookie(renewed)?.split(";")[0]).toBe(`sh_session=${token}`);
   expect(await sessionExpirations(userId)).toEqual([{ expires_at: afterDays(90, renewalTime) }]);
+  const renewedBearer = await testApp().client.GET(ME, { headers: bearerHeaders(bearer.token) });
+  expect(renewedBearer.response.status).toBe(200);
+  expect(sessionCookie(renewedBearer.response)).toBeUndefined();
+  expect(await sessionExpirations(bearer.userId)).toEqual([{ expires_at: afterDays(90, renewalTime) }]);
 
   await setClock(afterDays(1, renewalTime));
   const retried = (await testApp().client.GET(ME, authenticated)).response;
