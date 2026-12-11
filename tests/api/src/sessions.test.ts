@@ -76,10 +76,10 @@ function bearerHeaders(token: string) {
   return { authorization: `Bearer ${token}` };
 }
 
-async function expectProblem(response: Response, status: number, code: string) {
+function expectProblem({ response, error }: { response: Response; error?: unknown }, status: number, code: string) {
   expect(response.status, `${response.url} должен вернуть ${code}`).toBe(status);
   expect(response.headers.get("content-type")).toMatch(/^application\/problem\+json(?:;|$)/i);
-  expect(await response.json()).toMatchObject({ code });
+  expect(error).toMatchObject({ code });
 }
 
 function sessionExpirations(userId: string) {
@@ -118,6 +118,15 @@ it("[SH-016 AC-1] миграции создают таблицы и ограни
     expect(key.data_type, String(key.table_name)).toBe("uuid");
     expect(key.column_default, String(key.table_name)).toMatch(/\buuidv7\(/);
   }
+  const primaryKeys = await query(
+    `SELECT k.table_name, k.column_name
+     FROM information_schema.table_constraints c
+     JOIN information_schema.key_column_usage k USING (constraint_catalog, constraint_schema, constraint_name)
+     WHERE c.table_schema = 'public' AND c.constraint_type = 'PRIMARY KEY' AND c.table_name = ANY($1)
+     ORDER BY k.table_name, k.ordinal_position`,
+    [[...uuidKeys, "session"]],
+  );
+  expect(primaryKeys).toEqual([...uuidKeys, "session"].sort().map((table_name) => ({ table_name, column_name: "id" })));
 
   const [user] = await query(
     `INSERT INTO "user" (display_name, timezone) VALUES ('Тест миграции', 'Europe/Samara') RETURNING id, email`,
@@ -184,6 +193,10 @@ it("[SH-016 AC-1] миграции создают таблицы и ограни
     code: "23505",
     constraint: "workspace_member_owner_user_id_idx",
   });
+  const membership = "INSERT INTO workspace_member (workspace_id, user_id, role) VALUES ($1, $2, 'owner')";
+  const { userId: userWithoutWorkspace } = await issueSession("bearer");
+  await expect(query(membership, [randomUUID(), userWithoutWorkspace])).rejects.toMatchObject({ code: "23503" });
+  await expect(query(membership, [workspace.id, randomUUID()])).rejects.toMatchObject({ code: "23503" });
   expect(
     await query(
       `SELECT k.column_name FROM information_schema.table_constraints c
@@ -223,16 +236,16 @@ it("[SH-016 AC-1] миграции создают таблицы и ограни
 });
 
 it("[SH-016 AC-2] без токена, с неизвестным и с истёкшим токеном GET /me возвращает 401", async () => {
-  await expectProblem(await testApp().request(ME), 401, "unauthenticated");
+  expectProblem(await testApp().client.GET(ME), 401, "unauthenticated");
   const unknownToken = randomBytes(32).toString("base64url");
-  await expectProblem(await testApp().request(ME, { headers: bearerHeaders(unknownToken) }), 401, "unauthenticated");
+  expectProblem(await testApp().client.GET(ME, { headers: bearerHeaders(unknownToken) }), 401, "unauthenticated");
 
   await setClock();
   const { token } = await issueSession("bearer");
   const authenticated = { headers: bearerHeaders(token) };
-  expect((await testApp().request(ME, authenticated)).status).toBe(200);
+  expect((await testApp().client.GET(ME, authenticated)).response.status).toBe(200);
   await setClock(afterDays(91));
-  await expectProblem(await testApp().request(ME, authenticated), 401, "unauthenticated");
+  expectProblem(await testApp().client.GET(ME, authenticated), 401, "unauthenticated");
 });
 
 it("[SH-016 AC-3] cookie и Bearer открывают сессию, в БД остаётся только SHA-256 токена", async () => {
@@ -246,9 +259,9 @@ it("[SH-016 AC-3] cookie и Bearer открывают сессию, в БД ос
     [cookie, cookieHeaders(cookie.token)],
     [bearer, bearerHeaders(bearer.token)],
   ] as const) {
-    const response = await testApp().request(ME, { headers });
+    const { data, response } = await testApp().client.GET(ME, { headers });
     expect(response.status).toBe(200);
-    expect(await response.json()).toMatchObject({ id: session.userId });
+    expect(data).toMatchObject({ id: session.userId });
 
     const hash = createHash("sha256").update(session.token).digest("hex");
     const rows = await query("SELECT id, expires_at, to_jsonb(session) AS record FROM session WHERE user_id = $1", [
@@ -268,21 +281,21 @@ it("[SH-016 AC-4] при остатке 44 дня сессия и cookie про�
   const originalExpiry = afterDays(90);
 
   await setClock(afterDays(44));
-  const unchanged = await testApp().request(ME, authenticated);
+  const unchanged = (await testApp().client.GET(ME, authenticated)).response;
   expect(unchanged.status).toBe(200);
   expect(sessionCookie(unchanged)).toBeUndefined();
   expect(await sessionExpirations(userId)).toEqual([{ expires_at: originalExpiry }]);
 
   const renewalTime = afterDays(46);
   await setClock(renewalTime);
-  const renewed = await testApp().request(ME, authenticated);
+  const renewed = (await testApp().client.GET(ME, authenticated)).response;
   expect(renewed.status).toBe(200);
   expectPersistentCookie(sessionCookie(renewed), renewalTime);
   expect(sessionCookie(renewed)?.split(";")[0]).toBe(`sh_session=${token}`);
   expect(await sessionExpirations(userId)).toEqual([{ expires_at: afterDays(90, renewalTime) }]);
 
   await setClock(afterDays(1, renewalTime));
-  const retried = await testApp().request(ME, authenticated);
+  const retried = (await testApp().client.GET(ME, authenticated)).response;
   expect(retried.status).toBe(200);
   expect(sessionCookie(retried)).toContain(`sh_session=${token}`);
   expect(sessionCookie(retried)).toMatch(/;\s*Max-Age=7689600(?:;|$)/i);
@@ -292,22 +305,14 @@ it("[SH-016 AC-4] при остатке 44 дня сессия и cookie про�
 it("[SH-016 AC-5] POST с cookie требует свой Origin, а с Bearer проходит без него", async () => {
   await setClock();
   const cookie = await issueSession("cookie");
-  await expectProblem(
-    await testApp().request(LOGOUT, { method: "POST", headers: cookieHeaders(cookie.token) }),
-    403,
-    "origin_mismatch",
-  );
+  expectProblem(await testApp().client.POST(LOGOUT, { headers: cookieHeaders(cookie.token) }), 403, "origin_mismatch");
   const foreignOrigin = new Headers(cookieHeaders(cookie.token));
   foreignOrigin.set("origin", "https://foreign.example");
-  await expectProblem(
-    await testApp().request(LOGOUT, { method: "POST", headers: foreignOrigin }),
-    403,
-    "origin_mismatch",
-  );
-  expect((await testApp().request(ME, { headers: cookieHeaders(cookie.token) })).status).toBe(200);
+  expectProblem(await testApp().client.POST(LOGOUT, { headers: foreignOrigin }), 403, "origin_mismatch");
+  expect((await testApp().client.GET(ME, { headers: cookieHeaders(cookie.token) })).response.status).toBe(200);
 
   const bearer = await issueSession("bearer");
-  expect((await testApp().request(LOGOUT, { method: "POST", headers: bearerHeaders(bearer.token) })).status).toBe(204);
+  expect((await testApp().client.POST(LOGOUT, { headers: bearerHeaders(bearer.token) })).response.status).toBe(204);
   const secondBearer = await issueSession("bearer");
   const bearerWithOrigin = new Headers(bearerHeaders(secondBearer.token));
   bearerWithOrigin.set("origin", "https://foreign.example");
@@ -347,7 +352,7 @@ it("[SH-016 AC-7] logout удаляет текущую сессию, logout-all 
 
   const headers = new Headers(cookieHeaders(current.token));
   headers.set("origin", new URL(testApp().baseUrl).origin);
-  const logout = await testApp().request(LOGOUT, { method: "POST", headers });
+  const logout = (await testApp().client.POST(LOGOUT, { headers })).response;
   expect(logout.status).toBe(204);
   const cleared = sessionCookie(logout) ?? "";
   expect(cleared).toMatch(/^sh_session=(?:;|$)/);
@@ -358,15 +363,15 @@ it("[SH-016 AC-7] logout удаляет текущую сессию, logout-all 
     const expires = /;\s*Expires=([^;]+)/i.exec(cleared)?.[1];
     expect(Date.parse(expires ?? "")).toBeLessThan(Date.now());
   }
-  await expectProblem(await testApp().request(ME, { headers: cookieHeaders(current.token) }), 401, "unauthenticated");
+  expectProblem(await testApp().client.GET(ME, { headers: cookieHeaders(current.token) }), 401, "unauthenticated");
   expect(await sessionExpirations(current.userId)).toHaveLength(2);
-  expect((await testApp().request(ME, { headers: bearerHeaders(another.token) })).status).toBe(200);
+  expect((await testApp().client.GET(ME, { headers: bearerHeaders(another.token) })).response.status).toBe(200);
 
-  const logoutAll = await testApp().request(LOGOUT_ALL, { method: "POST", headers: bearerHeaders(next.token) });
+  const logoutAll = (await testApp().client.POST(LOGOUT_ALL, { headers: bearerHeaders(next.token) })).response;
   expect(logoutAll.status).toBe(204);
   expect(await sessionExpirations(current.userId)).toEqual([]);
   for (const { token } of [next, another]) {
-    await expectProblem(await testApp().request(ME, { headers: bearerHeaders(token) }), 401, "unauthenticated");
+    expectProblem(await testApp().client.GET(ME, { headers: bearerHeaders(token) }), 401, "unauthenticated");
   }
-  expect((await testApp().request(ME, { headers: bearerHeaders(otherUser.token) })).status).toBe(200);
+  expect((await testApp().client.GET(ME, { headers: bearerHeaders(otherUser.token) })).response.status).toBe(200);
 });
