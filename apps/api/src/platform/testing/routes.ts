@@ -1,14 +1,17 @@
 import { Hono } from "hono";
 import { z } from "zod";
+import type { AccountsRepository } from "../../modules/accounts/index.ts";
 import type { ControllableClock } from "../clock/index.ts";
 import { problemResponse } from "../errors/problem.ts";
 import type { Jobs } from "../jobs/index.ts";
+import { createSession, writeSessionCookie } from "../sessions/index.ts";
 
 // Тестовые маршруты. Приложение регистрирует их только при APP_MODE=test (app.ts).
 // Это обычный Hono без zod-openapi: маршруты не попадают в openapi.json и в сгенерированный клиент.
 
 const setClockBody = z.object({ now: z.iso.datetime().nullable() });
 const jobBody = z.object({ data: z.record(z.string(), z.unknown()).optional() });
+const sessionBody = z.object({ kind: z.enum(["cookie", "bearer"]), userId: z.uuid().optional() });
 
 // Пустое тело допустимо и значит `{}`. Невалидный JSON и неверная форма тела дают ошибку валидации.
 async function readJobBody(request: Request) {
@@ -21,8 +24,26 @@ async function readJobBody(request: Request) {
   }
 }
 
-export function testRoutes(deps: { clock: ControllableClock; jobs?: Jobs | undefined }) {
+export function testRoutes(deps: {
+  clock: ControllableClock;
+  jobs?: Jobs | undefined;
+  accounts?: AccountsRepository | undefined;
+}) {
   const app = new Hono();
+
+  const accounts = deps.accounts;
+  if (accounts) {
+    app.post("/sessions", async (c) => {
+      const body = sessionBody.safeParse(await c.req.json().catch(() => undefined));
+      if (!body.success)
+        return problemResponse(c, { status: 400, code: "validation_failed", title: "Ошибка валидации запроса" });
+      const { kind, userId } = body.data;
+      const session = await createSession(accounts, deps.clock, kind, userId ? { userId } : { newTestUser: true });
+      if (kind === "cookie") writeSessionCookie(c, session.token);
+      c.header("Cache-Control", "no-store");
+      return c.json(session, 201);
+    });
+  }
 
   // Возвращает текущее время сервера.
   app.get("/clock", (c) => c.json({ now: deps.clock.now().toISOString() }, 200));
