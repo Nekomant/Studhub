@@ -8,7 +8,8 @@ import { VitePWA } from "vite-plugin-pwa";
 // Адрес API для прокси. В dev это API на порту 3000. E2E подставляют порт своего процесса API.
 // /healthz лежит на корне API, поэтому его проксируем так же, как /api: в prod обе группы адресов ведёт Caddy.
 const apiTarget = process.env.API_PROXY_TARGET ?? "http://127.0.0.1:3000";
-const proxy = { "/api": apiTarget, "/healthz": apiTarget };
+// Прокси сохраняет Host браузера, чтобы API мог сопоставить его с Origin.
+const proxy = { "/api": { target: apiTarget, changeOrigin: false }, "/healthz": apiTarget };
 
 // Порт dev-сервера: по умолчанию 5173. Тест `pnpm dev` задаёт WEB_PORT и требует именно его (strictPort).
 function readDevPort(value: string | undefined): number {
