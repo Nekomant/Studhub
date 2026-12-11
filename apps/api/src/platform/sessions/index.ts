@@ -12,8 +12,8 @@ const COOKIE = "sh_session";
 const cookieOptions = { path: "/", httpOnly: true, secure: true, sameSite: "Lax" } as const;
 const digest = (token: string) => createHash("sha256").update(token).digest("hex");
 
-export function writeSessionCookie(c: Context, token: string) {
-  setCookie(c, COOKIE, token, { ...cookieOptions, maxAge: LIFETIME / 1000 });
+export function writeSessionCookie(c: Context, token: string, remainingMs = LIFETIME) {
+  setCookie(c, COOKIE, token, { ...cookieOptions, maxAge: Math.ceil(remainingMs / 1000) });
 }
 
 export function clearSessionCookie(c: Context) {
@@ -73,7 +73,10 @@ export function requireSession(deps: AuthDeps, options: { endingSession?: boolea
         new Date(now.getTime() + LIFETIME),
       );
       if (!session) throw unauthenticated();
-      if (session.renewed && kind === "cookie") writeSessionCookie(c, token);
+      if (kind === "cookie" && session.expiresAt.getTime() > session.createdAt.getTime() + LIFETIME) {
+        // Повторяем текущий срок, если браузер пропустил ответ, который продлил сессию.
+        writeSessionCookie(c, token, session.expiresAt.getTime() - now.getTime());
+      }
       c.set("session", session);
     }
     c.set("accounts", accounts);

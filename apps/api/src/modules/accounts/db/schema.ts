@@ -12,6 +12,7 @@ import {
   text,
   timestamp,
   unique,
+  uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
 
@@ -125,7 +126,7 @@ export const workspaceMembers = pgTable(
   (t) => [
     primaryKey({ columns: [t.workspaceId, t.userId] }),
     check("workspace_member_role_check", sql`${t.role} = 'owner'`),
-    index("workspace_member_user_id_idx").on(t.userId),
+    uniqueIndex("workspace_member_owner_user_id_idx").on(t.userId).where(sql`${t.role} = 'owner'`),
   ],
 );
 

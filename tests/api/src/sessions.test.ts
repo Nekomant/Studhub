@@ -139,8 +139,29 @@ it("[SH-016 AC-1] миграции создают таблицы и ограни
   await query(consent, [user?.id, "pd_processing", NOW]);
   await query(consent, [user?.id, "terms", NOW]);
   await expect(query(consent, [user?.id, "invalid-consent", NOW])).rejects.toMatchObject({ code: "23514" });
+  await expect(query(consent, [randomUUID(), "terms", NOW])).rejects.toMatchObject({ code: "23503" });
+
+  const session = `INSERT INTO session (id, user_id, kind, expires_at, last_seen_at) VALUES ($1, $2, $3, $4, $5)`;
+  const hash = "a".repeat(64);
+  await expect(query(session, [hash, user?.id, "invalid-kind", afterDays(90), NOW])).rejects.toMatchObject({
+    constraint: "session_kind_check",
+  });
+  await expect(query(session, ["raw-token", user?.id, "cookie", afterDays(90), NOW])).rejects.toMatchObject({
+    constraint: "session_id_check",
+  });
+  await expect(query(session, [hash, randomUUID(), "cookie", afterDays(90), NOW])).rejects.toMatchObject({
+    code: "23503",
+  });
 
   const workspace = await addWorkspace(String(user?.id), "Тест ограничений");
+  await expect(query("UPDATE workspace SET plan = 'invalid-plan' WHERE id = $1", [workspace.id])).rejects.toMatchObject(
+    {
+      constraint: "workspace_plan_check",
+    },
+  );
+  await expect(
+    query("UPDATE workspace_member SET role = 'invalid-role' WHERE workspace_id = $1", [workspace.id]),
+  ).rejects.toMatchObject({ constraint: "workspace_member_role_check" });
   expect(
     await query(
       `SELECT late_cancel_window_hours, late_cancel_charge_pct, no_show_charge_pct FROM workspace WHERE id = $1`,
@@ -159,6 +180,10 @@ it("[SH-016 AC-1] миграции создают таблицы и ограни
       user?.id,
     ]),
   ).rejects.toMatchObject({ code: "23505" });
+  await expect(addWorkspace(String(user?.id), "Второй кабинет владельца")).rejects.toMatchObject({
+    code: "23505",
+    constraint: "workspace_member_owner_user_id_idx",
+  });
   expect(
     await query(
       `SELECT k.column_name FROM information_schema.table_constraints c
@@ -188,6 +213,12 @@ it("[SH-016 AC-1] миграции создают таблицы и ограни
   await query(productEvent, [workspace.id, user?.id, "lesson_opened", NOW]);
   await expect(query(productEvent, [workspace.id, user?.id, "not_a_product_event", NOW])).rejects.toMatchObject({
     code: "23514",
+  });
+  await expect(query(productEvent, [randomUUID(), user?.id, "lesson_opened", NOW])).rejects.toMatchObject({
+    code: "23503",
+  });
+  await expect(query(productEvent, [workspace.id, randomUUID(), "lesson_opened", NOW])).rejects.toMatchObject({
+    code: "23503",
   });
 });
 
@@ -247,6 +278,14 @@ it("[SH-016 AC-4] при остатке 44 дня сессия и cookie про�
   const renewed = await testApp().request(ME, authenticated);
   expect(renewed.status).toBe(200);
   expectPersistentCookie(sessionCookie(renewed), renewalTime);
+  expect(sessionCookie(renewed)?.split(";")[0]).toBe(`sh_session=${token}`);
+  expect(await sessionExpirations(userId)).toEqual([{ expires_at: afterDays(90, renewalTime) }]);
+
+  await setClock(afterDays(1, renewalTime));
+  const retried = await testApp().request(ME, authenticated);
+  expect(retried.status).toBe(200);
+  expect(sessionCookie(retried)).toContain(`sh_session=${token}`);
+  expect(sessionCookie(retried)).toMatch(/;\s*Max-Age=7689600(?:;|$)/i);
   expect(await sessionExpirations(userId)).toEqual([{ expires_at: afterDays(90, renewalTime) }]);
 });
 
@@ -269,6 +308,10 @@ it("[SH-016 AC-5] POST с cookie требует свой Origin, а с Bearer п
 
   const bearer = await issueSession("bearer");
   expect((await testApp().request(LOGOUT, { method: "POST", headers: bearerHeaders(bearer.token) })).status).toBe(204);
+  const secondBearer = await issueSession("bearer");
+  const bearerWithOrigin = new Headers(bearerHeaders(secondBearer.token));
+  bearerWithOrigin.set("origin", "https://foreign.example");
+  expect((await testApp().client.POST(LOGOUT, { headers: bearerWithOrigin })).response.status).toBe(204);
 });
 
 it("[SH-016 AC-6] GET /me возвращает профиль и только кабинеты текущего пользователя с его ролью", async () => {
@@ -290,9 +333,9 @@ it("[SH-016 AC-6] GET /me возвращает профиль и только к
   const workspace = await addWorkspace(userId, "Кабинет Анны");
   await addWorkspace(otherUserId, "Чужой кабинет");
 
-  const response = await testApp().request(ME, { headers: bearerHeaders(token) });
+  const { data, response } = await testApp().client.GET(ME, { headers: bearerHeaders(token) });
   expect(response.status).toBe(200);
-  expect(await response.json()).toMatchObject({ ...profile, workspaces: [workspace] });
+  expect(data).toMatchObject({ ...profile, workspaces: [workspace] });
 });
 
 it("[SH-016 AC-7] logout удаляет текущую сессию, logout-all удаляет остальные сессии пользователя", async () => {

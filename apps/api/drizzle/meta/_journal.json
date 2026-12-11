@@ -15,6 +15,13 @@
       "when": 1796987487884,
       "tag": "0001_users_and_sessions",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1796990812232,
+      "tag": "0002_one_owned_workspace_per_user",
+      "breakpoints": true
     }
   ]
 }

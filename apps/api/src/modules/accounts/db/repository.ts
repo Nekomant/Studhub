@@ -51,7 +51,6 @@ export function createAccountsRepository(databaseUrl: string, logger: Logger) {
       return row;
     },
     async touchSession(id: string, kind: SessionKind, now: Date, threshold: Date, newExpiry: Date) {
-      // PostgreSQL 18 возвращает старый срок из той же строки, которую обновил запрос.
       const cutoff = threshold.toISOString();
       const [session] = await db
         .update(sessions)
@@ -64,7 +63,8 @@ export function createAccountsRepository(databaseUrl: string, logger: Logger) {
         .returning({
           userId: sessions.userId,
           sessionId: sessions.id,
-          renewed: sql<boolean>`old.expires_at < ${cutoff}::timestamptz`,
+          createdAt: sessions.createdAt,
+          expiresAt: sessions.expiresAt,
         });
       return session;
     },
