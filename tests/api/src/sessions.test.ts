@@ -127,23 +127,49 @@ it("[SH-016 AC-1] миграции создают таблицы и ограни
     [[...uuidKeys, "session"]],
   );
   expect(primaryKeys).toEqual([...uuidKeys, "session"].sort().map((table_name) => ({ table_name, column_name: "id" })));
-  const columnTypes = await query(
-    `SELECT table_name, column_name, data_type, character_maximum_length
+  const mutableTables = ["auth_identity", "session", "user", "workspace", "workspace_member"];
+  const timestampColumns = await query(
+    `SELECT table_name, column_name, data_type, is_nullable, column_default
      FROM information_schema.columns
-     WHERE table_schema = 'public'
-       AND ((table_name = 'session' AND column_name = 'expires_at')
-         OR (table_name = 'workspace' AND column_name = 'default_currency'))
-     ORDER BY table_name, column_name`,
+     WHERE table_schema = 'public' AND table_name = ANY($1)
+       AND (column_name IN ('created_at', 'updated_at', 'expires_at', 'last_seen_at',
+         'accepted_at', 'occurred_at', 'deletion_requested_at', 'deletion_scheduled_at'))`,
+    [TABLES],
   );
-  expect(columnTypes).toEqual([
-    {
-      table_name: "session",
-      column_name: "expires_at",
-      data_type: "timestamp with time zone",
-      character_maximum_length: null,
-    },
-    { table_name: "workspace", column_name: "default_currency", data_type: "character", character_maximum_length: 3 },
-  ]);
+  expect(timestampColumns).toHaveLength(16);
+  for (const table of mutableTables) {
+    for (const column of ["created_at", "updated_at"]) {
+      expect(timestampColumns, `${table}.${column}`).toContainEqual({
+        table_name: table,
+        column_name: column,
+        data_type: "timestamp with time zone",
+        is_nullable: "NO",
+        column_default: "now()",
+      });
+    }
+  }
+  for (const [table, column, nullable] of [
+    ["consent", "accepted_at", "NO"],
+    ["product_event", "occurred_at", "NO"],
+    ["session", "expires_at", "NO"],
+    ["session", "last_seen_at", "NO"],
+    ["user", "deletion_requested_at", "YES"],
+    ["workspace", "deletion_scheduled_at", "YES"],
+  ]) {
+    expect(timestampColumns, `${table}.${column}`).toContainEqual(
+      expect.objectContaining({
+        table_name: table,
+        column_name: column,
+        data_type: "timestamp with time zone",
+        is_nullable: nullable,
+      }),
+    );
+  }
+  const currency = await query(
+    `SELECT data_type, character_maximum_length, is_nullable FROM information_schema.columns
+     WHERE table_schema = 'public' AND table_name = 'workspace' AND column_name = 'default_currency'`,
+  );
+  expect(currency).toEqual([{ data_type: "character", character_maximum_length: 3, is_nullable: "NO" }]);
 
   const [user] = await query(
     `INSERT INTO "user" (display_name, timezone) VALUES ('Тест миграции', 'Europe/Samara') RETURNING id, email`,
