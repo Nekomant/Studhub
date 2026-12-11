@@ -127,49 +127,106 @@ it("[SH-016 AC-1] миграции создают таблицы и ограни
     [[...uuidKeys, "session"]],
   );
   expect(primaryKeys).toEqual([...uuidKeys, "session"].sort().map((table_name) => ({ table_name, column_name: "id" })));
-  const mutableTables = ["auth_identity", "session", "user", "workspace", "workspace_member"];
-  const timestampColumns = await query(
-    `SELECT table_name, column_name, data_type, is_nullable, column_default
-     FROM information_schema.columns
-     WHERE table_schema = 'public' AND table_name = ANY($1)
-       AND (column_name IN ('created_at', 'updated_at', 'expires_at', 'last_seen_at',
-         'accepted_at', 'occurred_at', 'deletion_requested_at', 'deletion_scheduled_at'))`,
+  const columns = await query(
+    `SELECT c.relname AS table_name, a.attname AS column_name,
+            format_type(a.atttypid, a.atttypmod) || CASE WHEN a.attnotnull THEN ' NOT NULL' ELSE '' END AS definition
+     FROM pg_catalog.pg_attribute a
+     JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
+     JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+     WHERE n.nspname = 'public' AND c.relname = ANY($1) AND a.attnum > 0 AND NOT a.attisdropped`,
     [TABLES],
   );
-  expect(timestampColumns).toHaveLength(16);
-  for (const table of mutableTables) {
+  const requiredTime = "timestamp with time zone NOT NULL";
+  const timestamps = { created_at: requiredTime, updated_at: requiredTime };
+  const expectedColumns = {
+    user: {
+      id: "uuid NOT NULL",
+      display_name: "text NOT NULL",
+      avatar_url: "text",
+      email: "text",
+      timezone: "text NOT NULL",
+      deletion_requested_at: "timestamp with time zone",
+      ...timestamps,
+    },
+    auth_identity: {
+      id: "uuid NOT NULL",
+      user_id: "uuid NOT NULL",
+      provider: "text NOT NULL",
+      provider_user_id: "text NOT NULL",
+      email: "text",
+      email_verified: "boolean NOT NULL",
+      ...timestamps,
+    },
+    session: {
+      id: "text NOT NULL",
+      user_id: "uuid NOT NULL",
+      kind: "text NOT NULL",
+      expires_at: requiredTime,
+      last_seen_at: requiredTime,
+      user_agent: "text",
+      ip: "inet",
+      ...timestamps,
+    },
+    consent: {
+      id: "uuid NOT NULL",
+      user_id: "uuid NOT NULL",
+      kind: "text NOT NULL",
+      document_version: "text NOT NULL",
+      accepted_at: requiredTime,
+      ip: "inet",
+      user_agent: "text",
+    },
+    workspace: {
+      id: "uuid NOT NULL",
+      name: "text NOT NULL",
+      plan: "text NOT NULL",
+      default_currency: "character(3) NOT NULL",
+      default_timezone: "text NOT NULL",
+      late_cancel_window_hours: "integer NOT NULL",
+      late_cancel_charge_pct: "integer NOT NULL",
+      no_show_charge_pct: "integer NOT NULL",
+      deletion_scheduled_at: "timestamp with time zone",
+      ...timestamps,
+    },
+    workspace_member: {
+      workspace_id: "uuid NOT NULL",
+      user_id: "uuid NOT NULL",
+      role: "text NOT NULL",
+      ical_token_hash: "text",
+      ical_anonymized: "boolean NOT NULL",
+      ...timestamps,
+    },
+    product_event: {
+      id: "uuid NOT NULL",
+      workspace_id: "uuid NOT NULL",
+      user_id: "uuid NOT NULL",
+      name: "text NOT NULL",
+      props: "jsonb NOT NULL",
+      occurred_at: requiredTime,
+    },
+  };
+  for (const [table, expected] of Object.entries(expectedColumns)) {
+    const actual = Object.fromEntries(
+      columns.filter((row) => row.table_name === table).map((row) => [row.column_name, row.definition]),
+    );
+    expect(actual, table).toMatchObject(expected);
+  }
+  const timestampDefaults = await query(
+    `SELECT table_name, column_name, column_default
+     FROM information_schema.columns
+     WHERE table_schema = 'public' AND table_name = ANY($1) AND column_name IN ('created_at', 'updated_at')`,
+    [TABLES],
+  );
+  for (const [table, expected] of Object.entries(expectedColumns)) {
+    if (!("updated_at" in expected)) continue;
     for (const column of ["created_at", "updated_at"]) {
-      expect(timestampColumns, `${table}.${column}`).toContainEqual({
+      expect(timestampDefaults, `${table}.${column}`).toContainEqual({
         table_name: table,
         column_name: column,
-        data_type: "timestamp with time zone",
-        is_nullable: "NO",
         column_default: "now()",
       });
     }
   }
-  for (const [table, column, nullable] of [
-    ["consent", "accepted_at", "NO"],
-    ["product_event", "occurred_at", "NO"],
-    ["session", "expires_at", "NO"],
-    ["session", "last_seen_at", "NO"],
-    ["user", "deletion_requested_at", "YES"],
-    ["workspace", "deletion_scheduled_at", "YES"],
-  ]) {
-    expect(timestampColumns, `${table}.${column}`).toContainEqual(
-      expect.objectContaining({
-        table_name: table,
-        column_name: column,
-        data_type: "timestamp with time zone",
-        is_nullable: nullable,
-      }),
-    );
-  }
-  const currency = await query(
-    `SELECT data_type, character_maximum_length, is_nullable FROM information_schema.columns
-     WHERE table_schema = 'public' AND table_name = 'workspace' AND column_name = 'default_currency'`,
-  );
-  expect(currency).toEqual([{ data_type: "character", character_maximum_length: 3, is_nullable: "NO" }]);
 
   const [user] = await query(
     `INSERT INTO "user" (display_name, timezone) VALUES ('Тест миграции', 'Europe/Samara') RETURNING id, email`,
@@ -236,6 +293,9 @@ it("[SH-016 AC-1] миграции создают таблицы и ограни
     code: "23505",
     constraint: "workspace_member_owner_user_id_idx",
   });
+  for (const plan of ["free", "pro"]) {
+    await query("UPDATE workspace SET plan = $2 WHERE id = $1", [workspace.id, plan]);
+  }
   const membership = "INSERT INTO workspace_member (workspace_id, user_id, role) VALUES ($1, $2, 'owner')";
   const { userId: userWithoutWorkspace } = await issueSession("bearer");
   await expect(query(membership, [randomUUID(), userWithoutWorkspace])).rejects.toMatchObject({ code: "23503" });
@@ -266,7 +326,16 @@ it("[SH-016 AC-1] миграции создают таблицы и ограни
   );
   const productEvent = `INSERT INTO product_event (workspace_id, user_id, name, props, occurred_at)
                         VALUES ($1, $2, $3, '{}', $4)`;
-  await query(productEvent, [workspace.id, user?.id, "lesson_opened", NOW]);
+  for (const name of [
+    "login",
+    "lesson_opened",
+    "next_lesson_opened",
+    "template_copied",
+    "messenger_opened",
+    "pwa_installed",
+  ]) {
+    await query(productEvent, [workspace.id, user?.id, name, NOW]);
+  }
   await expect(query(productEvent, [workspace.id, user?.id, "not_a_product_event", NOW])).rejects.toMatchObject({
     code: "23514",
   });
