@@ -1,6 +1,7 @@
 import { serve } from "@hono/node-server";
 import { createApp } from "./app.ts";
 import { runMigrations } from "./db/migrate.ts";
+import { createAccountsRepository } from "./modules/accounts/index.ts";
 import { createHealthRepository } from "./modules/health/index.ts";
 import { createControllableClock } from "./platform/clock/index.ts";
 import { runStartupConfigCheck } from "./platform/config/index.ts";
@@ -35,12 +36,21 @@ if (config && (!Number.isInteger(port) || port < 1 || port > 65535)) {
 if (config) {
   const logger = createLogger({ level: config.NODE_ENV === "production" ? "info" : "debug" });
   const health = createHealthRepository(config.DATABASE_URL, logger);
+  const accounts = createAccountsRepository(config.DATABASE_URL, logger);
   // В тестовом режиме часы управляются командой POST /__test/clock, иначе приложение берёт системные.
   const testClock = config.APP_MODE === "test" ? createControllableClock() : undefined;
   const jobs = createJobs({ databaseUrl: config.DATABASE_URL, logger });
   jobs.define(heartbeatJob);
   if (config.APP_MODE === "test") defineTestJobs(jobs);
-  const app = createApp({ logger, checkDb: () => health.ping(), testClock, jobs, webRoot: config.WEB_ROOT });
+  const app = createApp({
+    logger,
+    accounts,
+    publicHttps: config.NODE_ENV === "production",
+    checkDb: () => health.ping(),
+    testClock,
+    jobs,
+    webRoot: config.WEB_ROOT,
+  });
 
   const server = serve({ fetch: app.fetch, port }, (info) => {
     logger.info({ port: info.port }, "API запущен");
@@ -67,7 +77,7 @@ if (config) {
         stopJobs: async () => {
           startup.abort();
           await starting;
-          await jobs.stop();
+          await Promise.all([jobs.stop(), accounts.close()]);
         },
       },
       { logger, httpTimeoutMs: 10_000, jobsTimeoutMs: 10_000 },

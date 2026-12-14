@@ -1,5 +1,6 @@
 import { OpenAPIHono, type z } from "@hono/zod-openapi";
 import { HTTPException } from "hono/http-exception";
+import { type AccountsRepository, accountRoutes } from "./modules/accounts/index.ts";
 import { healthRoutes } from "./modules/health/index.ts";
 import { type Clock, type ControllableClock, createSystemClock } from "./platform/clock/index.ts";
 import { ProblemError, problemResponse } from "./platform/errors/problem.ts";
@@ -13,6 +14,8 @@ export const API_PREFIX = "/api/v1";
 
 export type AppDeps = {
   logger: Logger;
+  accounts?: AccountsRepository | undefined;
+  publicHttps?: boolean | undefined;
   // Проверка БД для /healthz. Возвращает промис, который падает, если БД недоступна.
   checkDb: () => Promise<void>;
   // Источник времени для кода сервера. По умолчанию системные часы.
@@ -86,9 +89,11 @@ export function createApp(deps: AppDeps): OpenAPIHono {
   if (spa) app.use("*", spa.files);
 
   const clock = deps.testClock ?? deps.clock ?? createSystemClock();
-  if (deps.testClock) app.route("/__test", testRoutes({ clock: deps.testClock, jobs: deps.jobs }));
+  if (deps.testClock)
+    app.route("/__test", testRoutes({ clock: deps.testClock, jobs: deps.jobs, accounts: deps.accounts }));
 
   const api = createApiRouter();
+  api.route("/", accountRoutes({ accounts: deps.accounts, clock, publicHttps: deps.publicHttps }));
   deps.extraRoutes?.(api, { clock });
   app.route(API_PREFIX, api);
 

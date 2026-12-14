@@ -1,0 +1,2 @@
+DROP INDEX "workspace_member_user_id_idx";--> statement-breakpoint
+CREATE UNIQUE INDEX "workspace_member_owner_user_id_idx" ON "workspace_member" USING btree ("user_id") WHERE "workspace_member"."role" = 'owner';
