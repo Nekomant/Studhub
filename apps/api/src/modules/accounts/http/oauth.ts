@@ -84,14 +84,18 @@ export function oauthRoutes(options: Options) {
   const test = options.test ? createFlow(testProvider, secret) : undefined;
   for (const action of ["start", "callback"] as const) {
     const allow = limiter();
-    const guard: MiddlewareHandler = async (c, next) => {
-      c.header("Cache-Control", "no-store");
-      c.header("Referrer-Policy", "no-referrer");
-      if (!allow(c, options.clock.now().getTime(), !!options.publicHttps)) {
-        return problemResponse(c, { status: 429, code: "rate_limited", title: "Слишком много запросов" });
-      }
-      await next();
-    };
+    const guard =
+      (current: ReturnType<typeof createFlow> | undefined): MiddlewareHandler =>
+      async (c, next) => {
+        // Валидация query может завершить callback до вызова обработчика.
+        if (action === "callback") current?.clearCookie(c);
+        c.header("Cache-Control", "no-store");
+        c.header("Referrer-Policy", "no-referrer");
+        if (!allow(c, options.clock.now().getTime(), !!options.publicHttps)) {
+          return problemResponse(c, { status: 429, code: "rate_limited", title: "Слишком много запросов" });
+        }
+        await next();
+      };
     function handler(current: ReturnType<typeof createFlow> | undefined) {
       return async (c: Context) => {
         const now = options.clock.now().getTime();
@@ -116,7 +120,7 @@ export function oauthRoutes(options: Options) {
     for (const { name, id, title, flow } of providers) {
       const path = `/auth/${name}/${action}` as const;
       // Hono проверяет query после middleware. Неверные запросы тоже расходуют лимит.
-      app.use(path, guard);
+      app.use(path, guard(flow));
       const route = createRoute({
         method: "get",
         path,
@@ -142,7 +146,7 @@ export function oauthRoutes(options: Options) {
       });
       app.openapi(route, handler(flow));
     }
-    if (test) app.get(`/auth/test/${action}`, guard, handler(test));
+    if (test) app.get(`/auth/test/${action}`, guard(test), handler(test));
   }
   return app;
 }

@@ -50,9 +50,11 @@ export function createFlow(provider: Provider, secret: string) {
       });
       return provider.authorize(state, challengeFor(verifier));
     },
+    clearCookie(c: Context) {
+      setCookie(c, key, "", { ...options, maxAge: 0 });
+    },
     async callback(c: Context, now: number) {
       const raw = await getSignedCookie(c, secret, key);
-      setCookie(c, key, "", { ...options, maxAge: 0 });
       if (!raw) throw Error("Нет транзакции OAuth");
       const data = transaction.parse(JSON.parse(Buffer.from(raw, "base64url").toString()));
       if (data.until <= now || data.state !== c.req.query("state") || c.req.queries("state")?.length !== 1)
