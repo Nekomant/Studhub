@@ -196,7 +196,27 @@ describe.each(["yandex", "vk"] as const)("%s", (provider) => {
         f.id,
         provider,
       ]);
-      expect(location(await f.callback(await f.start()))).toBe("/consent");
+      expect(rows).toHaveLength(1);
+      const userIds = async () => (await db.query('SELECT id FROM "user" ORDER BY id')).rows;
+      const afterRegistration = await userIds();
+      const sessionForUser = async (response: Response) => {
+        const session = cookies(response)
+          .split("; ")
+          .filter((cookie) => cookie.startsWith("sh_session="));
+        expect(session).toHaveLength(1);
+        const cookie = session[0] ?? "";
+        expect(cookie).toMatch(/^sh_session=.+$/);
+        const me = await f.app.request("/api/v1/me", { headers: { cookie } });
+        expect(me.status).toBe(200);
+        expect(await me.json()).toMatchObject({ id: rows[0].user_id });
+        return cookie;
+      };
+      const firstSession = await sessionForUser(first);
+      const beforeConsent = await f.callback(await f.start());
+      expect(location(beforeConsent)).toBe("/consent");
+      const secondSession = await sessionForUser(beforeConsent);
+      expect(secondSession).not.toBe(firstSession);
+      expect(await userIds()).toEqual(afterRegistration);
       for (const kind of ["terms", "pd_processing"])
         await db.query("INSERT INTO consent(user_id,kind,document_version,accepted_at) VALUES ($1,$2,'1',now())", [
           rows[0].user_id,
@@ -205,6 +225,10 @@ describe.each(["yandex", "vk"] as const)("%s", (provider) => {
       const next = await f.callback(await f.start());
       expect(location(next)).toBe("/today");
       expect(cookies(next)).not.toBe(cookies(first));
+      const nextSession = await sessionForUser(next);
+      expect(nextSession).not.toBe(firstSession);
+      expect(nextSession).not.toBe(secondSession);
+      expect(await userIds()).toEqual(afterRegistration);
       for (const bad of ["//evil.org", "/\\evil.org", "https://evil.org"])
         expect(location(await f.callback(await f.start(bad)))).toBe("/");
     },
