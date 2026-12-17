@@ -122,7 +122,7 @@ it("[SH-017 AC-2] новый пользователь получает сесс�
   const me = await f.app.request("/api/v1/me", { headers: { cookie: cookies(r) } });
   expect(me.status).toBe(200);
   expect((await db.query("SELECT user_id FROM auth_identity WHERE provider_user_id=$1", [f.id])).rows).toEqual([
-    { user_id: (await me.json()).id },
+    { user_id: ((await me.json()) as { id: string }).id },
   ]);
 });
 it("[SH-017 AC-3] повторный вход учитывает согласия, создаёт новую сессию и не перенаправляет наружу", async () => {
@@ -194,7 +194,7 @@ it.each(["start", "callback"])("[SH-017 AC-8] ограничивает %s и с�
   let r = new Response();
   for (let i = 0; i < 21; i++) r = await f.app.request(path + action);
   expect(r.status).toBe(429);
-  expect((await r.json()).code).toBe("rate_limited");
+  expect(((await r.json()) as { code: string }).code).toBe("rate_limited");
   f.clock.set(new Date("2026-03-01T00:02:00Z"));
   expect((await f.app.request(path + action)).status).toBe(302);
 });
@@ -208,3 +208,16 @@ it("[SH-017 AC-2] провайдер test доступен только в те�
   expect(location(result)).toBe("/consent");
   expect(cookies(result)).toContain("sh_session=");
 });
+
+it.each(["start?returnTo=a&returnTo=b", "callback?state=a&state=b"])(
+  "[SH-017 AC-8] повторные параметры учитываются до валидации %s",
+  async (route) => {
+    const { app } = setup();
+    for (let i = 0; i < 20; i++) await app.request(path + route);
+    const response = await app.request(path + route);
+    expect(response.status).toBe(429);
+    expect(response.headers.get("content-type")).toContain("application/problem+json");
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(response.headers.get("referrer-policy")).toBe("no-referrer");
+  },
+);
