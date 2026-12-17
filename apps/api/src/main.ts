@@ -45,6 +45,14 @@ if (config) {
   const app = createApp({
     logger,
     accounts,
+    oauth:
+      config.YANDEX_OAUTH_CLIENT_ID && config.YANDEX_OAUTH_CLIENT_SECRET && config.OAUTH_ORIGIN
+        ? {
+            clientId: config.YANDEX_OAUTH_CLIENT_ID,
+            clientSecret: config.YANDEX_OAUTH_CLIENT_SECRET,
+            origin: config.OAUTH_ORIGIN,
+          }
+        : undefined,
     publicHttps: config.NODE_ENV === "production",
     checkDb: () => health.ping(),
     testClock,

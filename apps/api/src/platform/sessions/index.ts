@@ -27,14 +27,19 @@ export async function createSession(
   kind: SessionKind,
   owner: { userId: string } | { newTestUser: true },
 ) {
-  const token = randomBytes(32).toString("base64url");
-  const createdAt = clock.now();
-  const session = { id: digest(token), kind, createdAt, expiresAt: new Date(createdAt.getTime() + LIFETIME) };
+  const { token, session } = newSession(clock, kind);
   const userId =
     "userId" in owner
       ? await accounts.insertSession(owner.userId, session)
       : await accounts.insertTestUserWithSession(session);
   return { token, userId };
+}
+
+export function newSession(clock: Clock, kind: SessionKind) {
+  const token = randomBytes(32).toString("base64url");
+  const createdAt = clock.now();
+  const session = { id: digest(token), kind, createdAt, expiresAt: new Date(createdAt.getTime() + LIFETIME) };
+  return { token, session };
 }
 
 type SessionEnv = { Variables: { session: SessionContext; accounts: AccountsRepository } };

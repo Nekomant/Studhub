@@ -1,0 +1,2 @@
+ALTER TABLE "auth_identity" DROP CONSTRAINT "auth_identity_provider_check";--> statement-breakpoint
+ALTER TABLE "auth_identity" ADD CONSTRAINT "auth_identity_provider_check" CHECK ("auth_identity"."provider" IN ('yandex', 'vk', 'test'));

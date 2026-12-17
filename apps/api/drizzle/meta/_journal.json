@@ -22,6 +22,20 @@
       "when": 1796990812232,
       "tag": "0002_one_owned_workspace_per_user",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1797510186523,
+      "tag": "0003_login_before_workspace",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1797510204519,
+      "tag": "0004_test_auth_provider",
+      "breakpoints": true
     }
   ]
 }

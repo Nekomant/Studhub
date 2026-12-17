@@ -15,12 +15,28 @@ export const configSchema = z
     // Папка со сборкой SPA. В образе это /app/web; локально пусто, SPA раздаёт Vite.
     WEB_ROOT: z.string().min(1).optional(),
     DATABASE_URL: postgresUrl,
+    YANDEX_OAUTH_CLIENT_ID: z.string().trim().min(1).optional(),
+    YANDEX_OAUTH_CLIENT_SECRET: z.string().trim().min(1).optional(),
+    OAUTH_ORIGIN: z
+      .url()
+      .refine((value) => {
+        if (!URL.canParse(value)) return false;
+        const url = new URL(value);
+        return url.protocol === "https:" && url.origin === value;
+      })
+      .optional(),
     TEST_DATABASE_URL: postgresUrl.optional(),
     S3_ENDPOINT: z.url(),
     S3_REGION: z.string().min(1),
     S3_BUCKET: z.string().min(3),
     S3_ACCESS_KEY_ID: z.string().min(1),
     S3_SECRET_ACCESS_KEY: z.string().min(1),
+  })
+  .superRefine((config, ctx) => {
+    const keys = ["YANDEX_OAUTH_CLIENT_ID", "YANDEX_OAUTH_CLIENT_SECRET", "OAUTH_ORIGIN"] as const;
+    if (keys.some((key) => config[key]))
+      for (const key of keys)
+        if (!config[key]) ctx.addIssue({ code: "custom", path: [key], message: "Неполная настройка OAuth" });
   })
   .refine((config) => !(config.APP_MODE === "test" && config.NODE_ENV === "production"), {
     path: ["APP_MODE"],

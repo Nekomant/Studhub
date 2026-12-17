@@ -1,0 +1,2 @@
+ALTER TABLE "product_event" ALTER COLUMN "workspace_id" DROP NOT NULL;--> statement-breakpoint
+ALTER TABLE "product_event" ADD CONSTRAINT "product_event_workspace_check" CHECK ("product_event"."workspace_id" IS NOT NULL OR "product_event"."name" = 'login');
