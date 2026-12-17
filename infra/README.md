@@ -123,7 +123,7 @@ nano .env
 Для входа задай `OAUTH_ORIGIN`, публичный HTTPS-адрес приложения без пути и завершающего слэша, например `https://app.studshub.ru`. Подключи одного или обоих провайдеров и запроси доступ к профилю и почте.
 
 - Для Яндекс ID добавь `YANDEX_OAUTH_CLIENT_ID` и `YANDEX_OAUTH_CLIENT_SECRET`. Зарегистрируй адрес возврата `https://app.studshub.ru/api/v1/auth/yandex/callback`.
-- Для VK ID добавь `VK_OAUTH_CLIENT_ID`. Зарегистрируй адрес возврата `https://app.studshub.ru/api/v1/auth/vk/callback`.
+- Для VK ID добавь `VK_OAUTH_CLIENT_ID`. Сгенерируй ключ подписи cookie командой `openssl rand -hex 32`. Сохрани его в `VK_OAUTH_COOKIE_SECRET` на всех экземплярах API одного окружения. Сохраняй ключ при перезапуске, иначе начатый вход прервётся. Зарегистрируй адрес возврата `https://app.studshub.ru/api/v1/auth/vk/callback`.
 
 Для другого домена замени в адресах `https://app.studshub.ru` на значение `OAUTH_ORIGIN`. Старые адреса прототипа не подходят. Чтобы отключить оба способа входа, оставь все настройки OAuth пустыми. При неполном наборе сервер не запустится.
 

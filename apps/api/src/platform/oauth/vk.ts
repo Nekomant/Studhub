@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { type Provider, ProviderUnavailable } from "./index.ts";
 
-export type VkConfig = { clientId: string; origin: string; request?: typeof fetch };
+export type VkConfig = { clientId: string; cookieSecret: string; origin: string; request?: typeof fetch };
 const host = "https://id.vk.ru";
 const userId = z.union([z.int().positive(), z.string().regex(/^[1-9]\d*$/)]).transform(String);
 const tokenSchema = z.object({

@@ -15,6 +15,7 @@ export const configSchema = z
     // Папка со сборкой SPA. В образе это /app/web; локально пусто, SPA раздаёт Vite.
     WEB_ROOT: z.string().min(1).optional(),
     DATABASE_URL: postgresUrl,
+    VK_OAUTH_COOKIE_SECRET: z.string().trim().min(32).optional(),
     VK_OAUTH_CLIENT_ID: z.string().trim().min(1).optional(),
     YANDEX_OAUTH_CLIENT_ID: z.string().trim().min(1).optional(),
     YANDEX_OAUTH_CLIENT_SECRET: z.string().trim().min(1).optional(),
@@ -34,12 +35,17 @@ export const configSchema = z
     S3_SECRET_ACCESS_KEY: z.string().min(1),
   })
   .superRefine((config, ctx) => {
-    const yandex = ["YANDEX_OAUTH_CLIENT_ID", "YANDEX_OAUTH_CLIENT_SECRET"] as const;
-    const usesYandex = yandex.some((key) => config[key]);
-    if (usesYandex)
-      for (const key of yandex)
-        if (!config[key]) ctx.addIssue({ code: "custom", path: [key], message: "Неполная настройка Яндекс ID" });
-    if (Boolean(config.OAUTH_ORIGIN) !== Boolean(usesYandex || config.VK_OAUTH_CLIENT_ID))
+    const providers = [
+      ["YANDEX_OAUTH_CLIENT_ID", "YANDEX_OAUTH_CLIENT_SECRET"],
+      ["VK_OAUTH_CLIENT_ID", "VK_OAUTH_COOKIE_SECRET"],
+    ] as const;
+    for (const keys of providers) {
+      if (!keys.some((key) => config[key])) continue;
+      for (const key of keys)
+        if (!config[key]) ctx.addIssue({ code: "custom", path: [key], message: "Неполная настройка OAuth" });
+    }
+    const usesOAuth = Boolean(config.YANDEX_OAUTH_CLIENT_ID || config.VK_OAUTH_CLIENT_ID);
+    if (Boolean(config.OAUTH_ORIGIN) !== usesOAuth)
       ctx.addIssue({ code: "custom", path: ["OAUTH_ORIGIN"], message: "Адрес возврата нужен при включённом OAuth" });
   })
   .refine((config) => !(config.APP_MODE === "test" && config.NODE_ENV === "production"), {

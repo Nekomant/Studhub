@@ -74,7 +74,10 @@ export function oauthRoutes(options: Options) {
       id: "Vk",
       title: "VK ID",
       flow: options.vk
-        ? createFlow(vk(options.vk), createHmac("sha256", secret).update("vk").digest("hex"))
+        ? createFlow(
+            vk(options.vk),
+            createHmac("sha256", options.vk.cookieSecret).update("studhub/oauth/vk/v1").digest("hex"),
+          )
         : undefined,
     },
   ] as const;
