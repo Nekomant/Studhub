@@ -17,6 +17,14 @@ const validEnv = {
 };
 
 describe("конфигурация окружения", () => {
+  it("[SH-018 AC-1] VK ID использует общий адрес возврата и может работать отдельно", () => {
+    const vk = { ...validEnv, VK_OAUTH_CLIENT_ID: "123" };
+    const origin = { OAUTH_ORIGIN: "https://app.example.org" };
+    expect(loadConfig({ ...vk, ...origin })).toMatchObject({ VK_OAUTH_CLIENT_ID: "123", ...origin });
+    expect(() => loadConfig(vk)).toThrow(/OAUTH_ORIGIN/);
+    expect(() => loadConfig({ ...validEnv, ...origin })).toThrow();
+    expect(() => loadConfig({ ...vk, ...origin, YANDEX_OAUTH_CLIENT_ID: "456" })).toThrow(/YANDEX_OAUTH_CLIENT_SECRET/);
+  });
   it("[SH-003 AC-2] при полном наборе переменных возвращает разобранную конфигурацию", () => {
     const config = loadConfig(validEnv);
     expect(config.DATABASE_URL).toBe(validEnv.DATABASE_URL);

@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import pg from "pg";
-import { afterAll, beforeAll, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createApp } from "../app.ts";
 import { createAccountsRepository } from "../modules/accounts/index.ts";
 import { createControllableClock } from "../platform/clock/index.ts";
@@ -29,7 +29,7 @@ afterAll(async () => {
   await admin.query(`DROP DATABASE IF EXISTS ${name}`);
   await admin.end();
 });
-const path = "/api/v1/auth/yandex/";
+
 const origin = "https://app.example.org";
 const location = (r: Response) => r.headers.get("location") ?? "";
 const cookies = (r: Response) =>
@@ -37,14 +37,56 @@ const cookies = (r: Response) =>
     .getSetCookie()
     .map((x) => x.split(";")[0])
     .join("; ");
-function setup(mode = "ok", test = false) {
+type Provider = "yandex" | "vk";
+function fixture(provider: Provider, mode = "ok", test = false) {
+  const path = `/api/v1/auth/${provider}/`;
+  let expectedState = "";
   const clock = createControllableClock(new Date("2026-03-01T00:00:00Z"));
   let challenge = "";
-  const id = randomBytes(8).toString("hex");
+  const id = randomBytes(6).readUIntBE(0, 6).toString();
   const email = `${id}@example.org`;
   const request: typeof fetch = async (input, init) => {
     if (mode === "timeout") throw new DOMException("timeout", "TimeoutError");
     if (mode === "down") return new Response(null, { status: 503 });
+    if (provider === "vk") {
+      const url = new URL(String(input));
+      const params = url.searchParams;
+      const body = new URLSearchParams(String(init?.body));
+      if (url.origin !== "https://id.vk.ru" || init?.method !== "POST" || params.get("client_id") !== "vk-client")
+        return new Response(null, { status: 400 });
+      if (url.pathname === "/oauth2/auth") {
+        const hashed = createHash("sha256")
+          .update(params.get("code_verifier") ?? "")
+          .digest("base64url");
+        if (
+          !challenge ||
+          hashed !== challenge ||
+          body.get("code") !== "private-code" ||
+          params.get("grant_type") !== "authorization_code" ||
+          params.get("device_id") !== "private-device" ||
+          params.get("state") !== expectedState ||
+          params.get("redirect_uri") !== `${origin + path}callback` ||
+          mode === "exchange"
+        )
+          return new Response(null, { status: 400 });
+        return Response.json({
+          access_token: "private-token",
+          user_id: Number(id),
+          state: mode === "wrongState" ? "other" : expectedState,
+        });
+      }
+      if (url.pathname !== "/oauth2/user_info" || body.get("access_token") !== "private-token")
+        return new Response(null, { status: 401 });
+      return Response.json({
+        user: {
+          user_id: mode === "wrongUser" ? "0" : id,
+          first_name: "Имя",
+          last_name: "Фамилия",
+          email: mode === "noEmail" ? undefined : email,
+          email_verified: mode === "verified" || mode === "noEmail" ? true : mode === "unverified" ? false : undefined,
+        },
+      });
+    }
     if (String(input) === "https://oauth.yandex.ru/token") {
       const form = new URLSearchParams(String(init?.body));
       const hashed = createHash("sha256")
@@ -79,6 +121,7 @@ function setup(mode = "ok", test = false) {
     clock,
     testClock: test ? clock : undefined,
     checkDb: async () => {},
+    vk: { clientId: "vk-client", origin, request },
     oauth: { clientId: "client", clientSecret: "private-secret", origin, request },
   });
   async function start(next = "/today") {
@@ -89,117 +132,144 @@ function setup(mode = "ok", test = false) {
     const target = new URL(location(r));
     challenge = target.searchParams.get("code_challenge") ?? "";
     const state = target.searchParams.get("state") ?? "";
+    expectedState = state;
     const cookie = cookies(r);
     return { r, target, state, cookie, challenge };
   }
-  async function callback(flow: { state: string; cookie: string }, query = "code=private-code") {
+  async function callback(
+    flow: { state: string; cookie: string },
+    query = provider === "vk" ? "code=private-code&device_id=private-device" : "code=private-code",
+  ) {
     return app.request(`${path}callback?state=${encodeURIComponent(flow.state)}&${query}`, {
       headers: { cookie: flow.cookie },
     });
   }
   return { app, start, callback, id, email, clock };
 }
-it("[SH-017 AC-1] S256, случайный state, подписанная временная cookie и адрес из конфигурации", async () => {
-  const f = setup();
-  const a = await f.start();
-  const b = await f.start();
-  expect(a.target.origin + a.target.pathname).toBe("https://oauth.yandex.ru/authorize");
-  expect(a.target.searchParams.get("redirect_uri")).toBe(`${origin + path}callback`);
-  expect(a.target.searchParams.get("code_challenge_method")).toBe("S256");
-  expect(a.challenge).toMatch(/^[\w-]{43}$/);
-  expect(a.state.length).toBeGreaterThan(20);
-  expect(a.state).not.toBe(b.state);
-  expect(a.r.headers.get("set-cookie")).toMatch(/HttpOnly/i);
-  expect(a.r.headers.get("set-cookie")).toMatch(/Secure/i);
-  expect((await f.app.request("/api/v1/auth/test/start")).status).toBe(404);
-});
-it("[SH-017 AC-2] новый пользователь получает сессию и переходит к согласиям", async () => {
-  const f = setup();
-  const r = await f.callback(await f.start());
-  expect(r.status).toBe(302);
-  expect(location(r)).toBe("/consent");
-  expect(cookies(r)).toContain("sh_session=");
-  const me = await f.app.request("/api/v1/me", { headers: { cookie: cookies(r) } });
-  expect(me.status).toBe(200);
-  expect((await db.query("SELECT user_id FROM auth_identity WHERE provider_user_id=$1", [f.id])).rows).toEqual([
-    { user_id: ((await me.json()) as { id: string }).id },
-  ]);
-});
-it("[SH-017 AC-3] повторный вход учитывает согласия, создаёт новую сессию и не перенаправляет наружу", async () => {
-  const f = setup();
-  const first = await f.callback(await f.start());
-  const { rows } = await db.query("SELECT user_id FROM auth_identity WHERE provider_user_id=$1", [f.id]);
-  expect(location(await f.callback(await f.start()))).toBe("/consent");
-  for (const kind of ["terms", "pd_processing"])
-    await db.query("INSERT INTO consent(user_id,kind,document_version,accepted_at) VALUES ($1,$2,'1',now())", [
-      rows[0].user_id,
-      kind,
+describe.each(["yandex", "vk"] as const)("%s", (provider) => {
+  const path = `/api/v1/auth/${provider}/`;
+  const setup = (mode?: string, test?: boolean) => fixture(provider, mode, test);
+  it("[SH-017 AC-1] S256, случайный state, подписанная временная cookie и адрес из конфигурации", async () => {
+    const f = setup();
+    const a = await f.start();
+    const b = await f.start();
+    expect(a.target.origin + a.target.pathname).toBe(
+      provider === "vk" ? "https://id.vk.ru/authorize" : "https://oauth.yandex.ru/authorize",
+    );
+    expect(a.target.searchParams.get("redirect_uri")).toBe(`${origin + path}callback`);
+    expect(a.target.searchParams.get("code_challenge_method")).toBe(provider === "vk" ? "s256" : "S256");
+    expect(a.challenge).toMatch(/^[\w-]{43}$/);
+    expect(a.state.length).toBeGreaterThan(20);
+    expect(a.state).not.toBe(b.state);
+    expect(a.r.headers.get("set-cookie")).toMatch(/HttpOnly/i);
+    expect(a.r.headers.get("set-cookie")).toMatch(/Secure/i);
+    expect((await f.app.request("/api/v1/auth/test/start")).status).toBe(404);
+  });
+  it("[SH-017 AC-2] новый пользователь получает сессию и переходит к согласиям", async () => {
+    const f = setup();
+    const r = await f.callback(await f.start());
+    expect(r.status).toBe(302);
+    expect(location(r)).toBe("/consent");
+    expect(cookies(r)).toContain("sh_session=");
+    const me = await f.app.request("/api/v1/me", { headers: { cookie: cookies(r) } });
+    expect(me.status).toBe(200);
+    expect(
+      (await db.query("SELECT user_id FROM auth_identity WHERE provider_user_id=$1 AND provider=$2", [f.id, provider]))
+        .rows,
+    ).toEqual([{ user_id: ((await me.json()) as { id: string }).id }]);
+  });
+  it("[SH-017 AC-3] повторный вход учитывает согласия, создаёт новую сессию и не перенаправляет наружу", async () => {
+    const f = setup();
+    const first = await f.callback(await f.start());
+    const { rows } = await db.query("SELECT user_id FROM auth_identity WHERE provider_user_id=$1 AND provider=$2", [
+      f.id,
+      provider,
     ]);
-  const next = await f.callback(await f.start());
-  expect(location(next)).toBe("/today");
-  expect(cookies(next)).not.toBe(cookies(first));
-  for (const bad of ["//evil.org", "/\\evil.org", "https://evil.org"])
-    expect(location(await f.callback(await f.start(bad)))).toBe("/");
-});
-it.each(["verified", "unverified"])("[SH-017 AC-4] автосвязка только с подтверждённым email (%s)", async (mode) => {
-  const f = setup(mode);
-  const { rows } = await db.query('INSERT INTO "user"(display_name,email,timezone) VALUES ($1,$2,$3) RETURNING id', [
-    "Другой",
-    f.email,
-    "UTC",
-  ]);
-  await db.query(
-    "INSERT INTO auth_identity(user_id,provider,provider_user_id,email,email_verified) VALUES ($1,'vk',$2,$3,true)",
-    [rows[0].id, f.id, f.email],
+    expect(location(await f.callback(await f.start()))).toBe("/consent");
+    for (const kind of ["terms", "pd_processing"])
+      await db.query("INSERT INTO consent(user_id,kind,document_version,accepted_at) VALUES ($1,$2,'1',now())", [
+        rows[0].user_id,
+        kind,
+      ]);
+    const next = await f.callback(await f.start());
+    expect(location(next)).toBe("/today");
+    expect(cookies(next)).not.toBe(cookies(first));
+    for (const bad of ["//evil.org", "/\\evil.org", "https://evil.org"])
+      expect(location(await f.callback(await f.start(bad)))).toBe("/");
+  });
+  it.each(["verified", "unverified"])("[SH-017 AC-4] автосвязка только с подтверждённым email (%s)", async (mode) => {
+    const f = setup(mode);
+    const { rows } = await db.query('INSERT INTO "user"(display_name,email,timezone) VALUES ($1,$2,$3) RETURNING id', [
+      "Другой",
+      f.email,
+      "UTC",
+    ]);
+    await db.query(
+      "INSERT INTO auth_identity(user_id,provider,provider_user_id,email,email_verified) VALUES ($1,$4,$2,$3,true)",
+      [rows[0].id, f.id, f.email, provider === "vk" ? "yandex" : "vk"],
+    );
+    await f.callback(await f.start());
+    const linked = await db.query("SELECT user_id FROM auth_identity WHERE provider=$2 AND provider_user_id=$1", [
+      f.id,
+      provider,
+    ]);
+    expect(linked.rowCount).toBe(1);
+    expect(linked.rows[0].user_id === rows[0].id).toBe(mode === "verified");
+  });
+  it.each(["state", "expired", "cookie", "pkce", "exchange"])("[SH-017 AC-5] отклоняет %s без сессии", async (mode) => {
+    const f = setup(mode);
+    const flow = await f.start();
+    if (mode === "state") flow.state += "x";
+    if (mode === "expired") f.clock.set(new Date("2026-03-01T01:00:00Z"));
+    if (mode === "cookie") flow.cookie += "x";
+    if (mode === "pkce") await f.start();
+    const r = await f.callback(flow);
+    expect(location(r)).toBe("/login?error=failed");
+    expect(cookies(r)).not.toContain("sh_session=");
+    expect((await db.query("SELECT 1 FROM auth_identity WHERE provider_user_id=$1", [f.id])).rowCount).toBe(0);
+  });
+  it.each(["cancel", "timeout", "down"])("[SH-017 AC-6] ошибка провайдера %s", async (mode) => {
+    const f = setup(mode);
+    const r = await f.callback(await f.start(), mode === "cancel" ? "error=access_denied" : undefined);
+    expect(location(r)).toBe(`/login?error=${mode === "cancel" ? "cancelled" : "provider_unavailable"}`);
+    expect(cookies(r)).not.toContain("sh_session=");
+  });
+  it("[SH-017 AC-7] событие до создания кабинета, без секретов и ПДн", async () => {
+    const f = setup();
+    await f.callback(await f.start());
+    const failed = setup("exchange");
+    await failed.callback(await failed.start());
+    const events = await db.query(
+      "SELECT e.workspace_id,e.props FROM product_event e JOIN auth_identity i ON e.user_id=i.user_id WHERE i.provider_user_id=$1 AND e.name='login'",
+      [f.id],
+    );
+    expect(events.rows).toEqual([{ workspace_id: null, props: {} }]);
+    expect(logs.join("")).not.toMatch(/private-|@example.org|Имя/);
+  });
+  it.each(["start", "callback"])("[SH-017 AC-8] ограничивает %s и снимает ограничение после окна", async (action) => {
+    const f = setup();
+    let r = new Response();
+    for (let i = 0; i < 21; i++) r = await f.app.request(path + action);
+    expect(r.status).toBe(429);
+    expect(((await r.json()) as { code: string }).code).toBe("rate_limited");
+    f.clock.set(new Date("2026-03-01T00:02:00Z"));
+    expect((await f.app.request(path + action)).status).toBe(302);
+  });
+  it.each(["start?returnTo=a&returnTo=b", "callback?state=a&state=b"])(
+    "[SH-017 AC-8] повторные параметры учитываются до валидации %s",
+    async (route) => {
+      const { app } = setup();
+      for (let i = 0; i < 20; i++) await app.request(path + route);
+      const response = await app.request(path + route);
+      expect(response.status).toBe(429);
+      expect(response.headers.get("content-type")).toContain("application/problem+json");
+      expect(response.headers.get("cache-control")).toBe("no-store");
+      expect(response.headers.get("referrer-policy")).toBe("no-referrer");
+    },
   );
-  await f.callback(await f.start());
-  const linked = await db.query("SELECT user_id FROM auth_identity WHERE provider='yandex' AND provider_user_id=$1", [
-    f.id,
-  ]);
-  expect(linked.rowCount).toBe(1);
-  expect(linked.rows[0].user_id === rows[0].id).toBe(mode === "verified");
-});
-it.each(["state", "expired", "cookie", "pkce", "exchange"])("[SH-017 AC-5] отклоняет %s без сессии", async (mode) => {
-  const f = setup(mode);
-  const flow = await f.start();
-  if (mode === "state") flow.state += "x";
-  if (mode === "expired") f.clock.set(new Date("2026-03-01T01:00:00Z"));
-  if (mode === "cookie") flow.cookie += "x";
-  if (mode === "pkce") await f.start();
-  const r = await f.callback(flow);
-  expect(location(r)).toBe("/login?error=failed");
-  expect(cookies(r)).not.toContain("sh_session=");
-  expect((await db.query("SELECT 1 FROM auth_identity WHERE provider_user_id=$1", [f.id])).rowCount).toBe(0);
-});
-it.each(["cancel", "timeout", "down"])("[SH-017 AC-6] ошибка провайдера %s", async (mode) => {
-  const f = setup(mode);
-  const r = await f.callback(await f.start(), mode === "cancel" ? "error=access_denied" : undefined);
-  expect(location(r)).toBe(`/login?error=${mode === "cancel" ? "cancelled" : "provider_unavailable"}`);
-  expect(cookies(r)).not.toContain("sh_session=");
-});
-it("[SH-017 AC-7] событие до создания кабинета, без секретов и ПДн", async () => {
-  const f = setup();
-  await f.callback(await f.start());
-  const failed = setup("exchange");
-  await failed.callback(await failed.start());
-  const events = await db.query(
-    "SELECT e.workspace_id,e.props FROM product_event e JOIN auth_identity i ON e.user_id=i.user_id WHERE i.provider_user_id=$1 AND e.name='login'",
-    [f.id],
-  );
-  expect(events.rows).toEqual([{ workspace_id: null, props: {} }]);
-  expect(logs.join("")).not.toMatch(/private-|@example.org|Имя/);
-});
-it.each(["start", "callback"])("[SH-017 AC-8] ограничивает %s и снимает ограничение после окна", async (action) => {
-  const f = setup();
-  let r = new Response();
-  for (let i = 0; i < 21; i++) r = await f.app.request(path + action);
-  expect(r.status).toBe(429);
-  expect(((await r.json()) as { code: string }).code).toBe("rate_limited");
-  f.clock.set(new Date("2026-03-01T00:02:00Z"));
-  expect((await f.app.request(path + action)).status).toBe(302);
 });
 it("[SH-017 AC-2] провайдер test доступен только в тестовом режиме", async () => {
-  const f = setup("ok", true);
+  const f = fixture("yandex", "ok", true);
   const r = await f.app.request("/api/v1/auth/test/start");
   expect(r.status).toBe(302);
   const result = await f.app.request(new URL(location(r), origin).pathname + new URL(location(r), origin).search, {
@@ -209,15 +279,61 @@ it("[SH-017 AC-2] провайдер test доступен только в те�
   expect(cookies(result)).toContain("sh_session=");
 });
 
-it.each(["start?returnTo=a&returnTo=b", "callback?state=a&state=b"])(
-  "[SH-017 AC-8] повторные параметры учитываются до валидации %s",
-  async (route) => {
-    const { app } = setup();
-    for (let i = 0; i < 20; i++) await app.request(path + route);
-    const response = await app.request(path + route);
-    expect(response.status).toBe(429);
-    expect(response.headers.get("content-type")).toContain("application/problem+json");
-    expect(response.headers.get("cache-control")).toBe("no-store");
-    expect(response.headers.get("referrer-policy")).toBe("no-referrer");
+it("[SH-018 AC-1] VK ID запрашивает почту и сохраняет имя без автоматического подтверждения адреса", async () => {
+  const f = fixture("vk");
+  const flow = await f.start();
+  expect(flow.target.searchParams.get("scope")?.split(" ")).toContain("email");
+  expect(flow.target.searchParams.get("client_id")).toBe("vk-client");
+  expect(location(await f.callback(flow))).toBe("/consent");
+  const result = await db.query(
+    `SELECT u.display_name,u.email,i.email AS identity_email,i.email_verified FROM auth_identity i JOIN "user" u ON u.id=i.user_id WHERE i.provider='vk' AND i.provider_user_id=$1`,
+    [f.id],
+  );
+  expect(result.rows).toEqual([
+    { display_name: "Имя Фамилия", email: null, identity_email: f.email, email_verified: false },
+  ]);
+});
+it.each(["wrongState", "wrongUser", "missingDevice", "duplicateDevice"])(
+  "[SH-018 AC-1] VK ID отклоняет %s без сессии",
+  async (mode) => {
+    const f = fixture("vk", mode);
+    const query =
+      mode === "missingDevice"
+        ? "code=private-code"
+        : mode === "duplicateDevice"
+          ? "code=private-code&device_id=private-device&device_id=other"
+          : undefined;
+    const r = await f.callback(await f.start(), query);
+    expect(location(r)).toBe("/login?error=failed");
+    expect(cookies(r)).not.toContain("sh_session=");
   },
 );
+it("[SH-018 AC-2] VK ID без email создаёт отдельного пользователя даже при совпадении id с Яндексом", async () => {
+  const f = fixture("vk", "noEmail");
+  const other = await db.query(`INSERT INTO "user"(display_name,timezone) VALUES ('Другой','UTC') RETURNING id`);
+  await db.query(
+    "INSERT INTO auth_identity(user_id,provider,provider_user_id,email_verified) VALUES ($1,'yandex',$2,false)",
+    [other.rows[0].id, f.id],
+  );
+  const r = await f.callback(await f.start());
+  expect(location(r)).toBe("/consent");
+  expect(cookies(r)).toContain("sh_session=");
+  const result = await db.query(
+    `SELECT u.id,u.email,i.email AS identity_email,i.email_verified FROM auth_identity i JOIN "user" u ON u.id=i.user_id WHERE i.provider='vk' AND i.provider_user_id=$1`,
+    [f.id],
+  );
+  expect(result.rows).toEqual([{ id: expect.any(String), email: null, identity_email: null, email_verified: false }]);
+  expect(result.rows[0].id).not.toBe(other.rows[0].id);
+});
+it("[SH-018 AC-1] нельзя использовать подписанную cookie Яндекса для входа в VK ID", async () => {
+  const f = fixture("yandex");
+  const flow = await f.start();
+  const r = await f.app.request(
+    `/api/v1/auth/vk/callback?state=${flow.state}&code=private-code&device_id=private-device`,
+    {
+      headers: { cookie: flow.cookie.replace("sh_oauth_yandex=", "sh_oauth_vk=") },
+    },
+  );
+  expect(location(r)).toBe("/login?error=failed");
+  expect(cookies(r)).not.toContain("sh_session=");
+});
