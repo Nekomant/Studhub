@@ -1,10 +1,10 @@
 ---
 id: SH-018
 title: Вход через VK ID
-status: Backlog
+status: Ready
 assignee: []
 created_date: '2026-11-11T08:58:00Z'
-updated_date: '2026-11-11T09:15:00Z'
+updated_date: '2026-12-17T13:43:00Z'
 labels:
   - backend
   - auth
