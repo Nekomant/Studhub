@@ -38,6 +38,13 @@ const cookies = (r: Response) =>
     .map((x) => x.split(";")[0])
     .join("; ");
 type Provider = "yandex" | "vk";
+function expectCleared(response: Response, provider: Provider) {
+  const cleared = response.headers.getSetCookie().filter((cookie) => cookie.startsWith(`sh_oauth_${provider}=`));
+  expect(cleared).toHaveLength(1);
+  expect(cleared[0]?.split("; ")).toEqual(
+    expect.arrayContaining([`sh_oauth_${provider}=`, "Max-Age=0", `Path=/api/v1/auth/${provider}/callback`]),
+  );
+}
 function fixture(provider: Provider, mode = "ok", test = false) {
   const path = `/api/v1/auth/${provider}/`;
   let expectedState = "";
@@ -137,6 +144,7 @@ function fixture(provider: Provider, mode = "ok", test = false) {
     challenge = target.searchParams.get("code_challenge") ?? "";
     const state = target.searchParams.get("state") ?? "";
     expectedState = state;
+    if (mode === "pkce") challenge = randomBytes(32).toString("base64url");
     const cookie = cookies(r);
     return { r, target, state, cookie, challenge };
   }
@@ -262,11 +270,22 @@ describe.each(["yandex", "vk"] as const)("%s", (provider) => {
       if (mode === "state") flow.state += "x";
       if (mode === "expired") f.clock.set(new Date("2026-03-01T01:00:00Z"));
       if (mode === "cookie") flow.cookie += "x";
-      if (mode === "pkce") await f.start();
       const r = await f.callback(flow);
+      if (mode === "pkce") expect(f.requestCount()).toBe(1);
       expect(location(r)).toBe("/login?error=failed");
       expect(cookies(r)).not.toContain("sh_session=");
       expect((await db.query("SELECT 1 FROM auth_identity WHERE provider_user_id=$1", [f.id])).rowCount).toBe(0);
+    },
+  );
+  it.each(["state=extra", "code=private-code&code=extra", "error=access_denied&error=extra"])(
+    title("[SH-017 AC-5]", "повторный параметр callback %s очищает временную cookie"),
+    async (query) => {
+      const f = setup();
+      const r = await f.callback(await f.start(), query);
+      expect(location(r)).toBe("/login?error=failed");
+      expect(cookies(r)).not.toContain("sh_session=");
+      expect(f.requestCount()).toBe(0);
+      expectCleared(r, provider);
     },
   );
   it.each(["cancel", "timeout", "down"])(title("[SH-017 AC-6]", "ошибка провайдера %s"), async (mode) => {
@@ -348,6 +367,8 @@ it.each(["wrongState", "wrongUser", "missingDevice", "duplicateDevice"])(
           ? "code=private-code&device_id=private-device&device_id=other"
           : undefined;
     const r = await f.callback(await f.start(), query);
+    if (mode === "duplicateDevice") expect(f.requestCount()).toBe(0);
+    expectCleared(r, "vk");
     expect(location(r)).toBe("/login?error=failed");
     expect(cookies(r)).not.toContain("sh_session=");
   },
