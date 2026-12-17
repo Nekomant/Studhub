@@ -53,6 +53,10 @@ if (config) {
             origin: config.OAUTH_ORIGIN,
           }
         : undefined,
+    vk:
+      config.VK_OAUTH_CLIENT_ID && config.OAUTH_ORIGIN
+        ? { clientId: config.VK_OAUTH_CLIENT_ID, origin: config.OAUTH_ORIGIN }
+        : undefined,
     publicHttps: config.NODE_ENV === "production",
     checkDb: () => health.ping(),
     testClock,

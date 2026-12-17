@@ -14,6 +14,7 @@ export const API_PREFIX = "/api/v1";
 
 export type AppDeps = {
   oauth?: import("./platform/oauth/yandex.ts").YandexConfig | undefined;
+  vk?: import("./platform/oauth/vk.ts").VkConfig | undefined;
   logger: Logger;
   accounts?: AccountsRepository | undefined;
   publicHttps?: boolean | undefined;
@@ -102,6 +103,7 @@ export function createApp(deps: AppDeps): OpenAPIHono {
       clock,
       publicHttps: deps.publicHttps,
       oauth: deps.oauth,
+      vk: deps.vk,
       test: !!deps.testClock,
     }),
   );
