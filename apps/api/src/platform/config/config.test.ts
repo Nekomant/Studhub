@@ -18,9 +18,20 @@ const validEnv = {
 
 describe("конфигурация окружения", () => {
   it("[SH-018 AC-1] VK ID использует общий адрес возврата и может работать отдельно", () => {
-    const vk = { ...validEnv, VK_OAUTH_CLIENT_ID: "123" };
+    const vk = {
+      ...validEnv,
+      VK_OAUTH_CLIENT_ID: "123",
+      VK_OAUTH_COOKIE_SECRET: "private-vk-cookie-secret-for-test-only",
+    };
     const origin = { OAUTH_ORIGIN: "https://app.example.org" };
-    expect(loadConfig({ ...vk, ...origin })).toMatchObject({ VK_OAUTH_CLIENT_ID: "123", ...origin });
+    expect(loadConfig({ ...vk, ...origin })).toMatchObject({
+      VK_OAUTH_CLIENT_ID: "123",
+      VK_OAUTH_COOKIE_SECRET: vk.VK_OAUTH_COOKIE_SECRET,
+      ...origin,
+    });
+    expect(() => loadConfig({ ...vk, ...origin, VK_OAUTH_COOKIE_SECRET: "" })).toThrow(/VK_OAUTH_COOKIE_SECRET/);
+    expect(() => loadConfig({ ...vk, ...origin, VK_OAUTH_COOKIE_SECRET: "short" })).toThrow(/VK_OAUTH_COOKIE_SECRET/);
+    expect(() => loadConfig({ ...vk, ...origin, VK_OAUTH_CLIENT_ID: "" })).toThrow(/VK_OAUTH_CLIENT_ID/);
     expect(() => loadConfig(vk)).toThrow(/OAUTH_ORIGIN/);
     expect(() => loadConfig({ ...validEnv, ...origin })).toThrow();
     expect(() => loadConfig({ ...vk, ...origin, YANDEX_OAUTH_CLIENT_ID: "456" })).toThrow(/YANDEX_OAUTH_CLIENT_SECRET/);
