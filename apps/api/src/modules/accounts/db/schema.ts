@@ -51,7 +51,7 @@ export const identities = pgTable(
   },
   (t) => [
     unique().on(t.provider, t.providerUserId),
-    check("auth_identity_provider_check", sql`${t.provider} IN ('yandex', 'vk')`),
+    check("auth_identity_provider_check", sql`${t.provider} IN ('yandex', 'vk', 'test')`),
   ],
 );
 
@@ -134,13 +134,14 @@ export const productEvents = pgTable(
   "product_event",
   {
     id: id(),
-    workspaceId: workspaceId(),
+    workspaceId: uuid("workspace_id").references(() => workspaces.id),
     userId: userId(),
     name: text("name").notNull(),
     props: jsonb("props").notNull().default({}),
     occurredAt: instant("occurred_at").notNull(),
   },
   (t) => [
+    check("product_event_workspace_check", sql`${t.workspaceId} IS NOT NULL OR ${t.name} = 'login'`),
     check(
       "product_event_name_check",
       sql`${t.name} IN ('login', 'lesson_opened', 'next_lesson_opened', 'template_copied', 'messenger_opened', 'pwa_installed')`,

@@ -1,6 +1,6 @@
 import { OpenAPIHono, type z } from "@hono/zod-openapi";
 import { HTTPException } from "hono/http-exception";
-import { type AccountsRepository, accountRoutes } from "./modules/accounts/index.ts";
+import { type AccountsRepository, accountRoutes, oauthRoutes } from "./modules/accounts/index.ts";
 import { healthRoutes } from "./modules/health/index.ts";
 import { type Clock, type ControllableClock, createSystemClock } from "./platform/clock/index.ts";
 import { ProblemError, problemResponse } from "./platform/errors/problem.ts";
@@ -13,6 +13,7 @@ import { testRoutes } from "./platform/testing/routes.ts";
 export const API_PREFIX = "/api/v1";
 
 export type AppDeps = {
+  oauth?: import("./platform/oauth/yandex.ts").YandexConfig | undefined;
   logger: Logger;
   accounts?: AccountsRepository | undefined;
   publicHttps?: boolean | undefined;
@@ -94,6 +95,16 @@ export function createApp(deps: AppDeps): OpenAPIHono {
 
   const api = createApiRouter();
   api.route("/", accountRoutes({ accounts: deps.accounts, clock, publicHttps: deps.publicHttps }));
+  api.route(
+    "/",
+    oauthRoutes({
+      accounts: deps.accounts,
+      clock,
+      publicHttps: deps.publicHttps,
+      oauth: deps.oauth,
+      test: !!deps.testClock,
+    }),
+  );
   deps.extraRoutes?.(api, { clock });
   app.route(API_PREFIX, api);
 

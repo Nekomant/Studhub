@@ -198,7 +198,7 @@ it("[SH-016 AC-1] миграции создают таблицы и ограни
     },
     product_event: {
       id: "uuid NOT NULL",
-      workspace_id: "uuid NOT NULL",
+      workspace_id: "uuid",
       user_id: "uuid NOT NULL",
       name: "text NOT NULL",
       props: "jsonb NOT NULL",
@@ -317,7 +317,7 @@ it("[SH-016 AC-1] миграции создают таблицы и ограни
     ),
   ).toEqual(
     expect.arrayContaining([
-      expect.objectContaining({ column_name: "workspace_id", data_type: "uuid", is_nullable: "NO" }),
+      expect.objectContaining({ column_name: "workspace_id", data_type: "uuid", is_nullable: "YES" }),
       expect.objectContaining({ column_name: "user_id", data_type: "uuid" }),
       expect.objectContaining({ column_name: "name", data_type: "text" }),
       expect.objectContaining({ column_name: "props", data_type: "jsonb" }),
@@ -335,6 +335,9 @@ it("[SH-016 AC-1] миграции создают таблицы и ограни
     "pwa_installed",
   ]) {
     await query(productEvent, [workspace.id, user?.id, name, NOW]);
+    // SH-017. Вход возможен до создания кабинета. Для остальных событий кабинет обязателен.
+    if (name === "login") await query(productEvent, [null, user?.id, name, NOW]);
+    else await expect(query(productEvent, [null, user?.id, name, NOW])).rejects.toMatchObject({ code: "23514" });
   }
   await expect(query(productEvent, [workspace.id, user?.id, "not_a_product_event", NOW])).rejects.toMatchObject({
     code: "23514",

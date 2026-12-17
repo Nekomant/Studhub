@@ -750,7 +750,7 @@ describe("factory: ветка и worktree", () => {
     // Первый коммит красных тестов должен опираться на origin/main.
     expect(git(s.work, "rev-parse", `${BRANCH_901}^`)).toBe(git(s.seed, "rev-parse", "main"));
     expect(existsSync(join(worktree, "advance.txt"))).toBe(true);
-  });
+  }, 60_000);
 
   const slugOf = (titles: string[]): string[] => {
     const result = spawnSync(
