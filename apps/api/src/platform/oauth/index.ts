@@ -11,9 +11,9 @@ export type Profile = {
   emailVerified: boolean;
 };
 export interface Provider {
-  name: "yandex" | "test";
+  name: Profile["provider"];
   authorize(state: string, challenge: string): string;
-  exchange(code: string, verifier: string): Promise<Profile>;
+  exchange(code: string, verifier: string, callback: { state: string; deviceId: string | undefined }): Promise<Profile>;
 }
 export class ProviderUnavailable extends Error {}
 const ttl = 600;
@@ -50,9 +50,11 @@ export function createFlow(provider: Provider, secret: string) {
       });
       return provider.authorize(state, challengeFor(verifier));
     },
+    clearCookie(c: Context) {
+      setCookie(c, key, "", { ...options, maxAge: 0 });
+    },
     async callback(c: Context, now: number) {
       const raw = await getSignedCookie(c, secret, key);
-      setCookie(c, key, "", { ...options, maxAge: 0 });
       if (!raw) throw Error("Нет транзакции OAuth");
       const data = transaction.parse(JSON.parse(Buffer.from(raw, "base64url").toString()));
       if (data.until <= now || data.state !== c.req.query("state") || c.req.queries("state")?.length !== 1)
@@ -61,7 +63,13 @@ export function createFlow(provider: Provider, secret: string) {
       const code = c.req.query("code");
       if (!code || c.req.queries("code")?.length !== 1 || c.req.query("error") !== undefined)
         throw Error("Нет кода OAuth");
-      return { profile: await provider.exchange(code, data.verifier), returnTo: data.returnTo };
+      return {
+        profile: await provider.exchange(code, data.verifier, {
+          state: data.state,
+          deviceId: c.req.query("device_id"),
+        }),
+        returnTo: data.returnTo,
+      };
     },
   };
 }
