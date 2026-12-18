@@ -1,7 +1,7 @@
 ---
 id: SH-018
 title: Вход через VK ID
-status: Ready
+status: Merged
 assignee: []
 created_date: '2026-11-11T08:58:00Z'
 updated_date: '2026-12-17T14:39:00Z'
