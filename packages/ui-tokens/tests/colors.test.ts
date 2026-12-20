@@ -8,8 +8,8 @@ const css = readSrc("tokens.css");
 
 const pair = (name: string) => themePair(css, `--${name}`);
 
-describe("[SH-073 AC-1] цветовые токены совпадают с design-system.md §3", () => {
-  it("[SH-073 AC-1] в документе разобрано 26 цветовых токенов", () => {
+describe("[SH-073 AC-1] цветовые токены совпадают с эталоном", () => {
+  it("[SH-073 AC-1] в эталоне 26 цветовых токенов", () => {
     expect(tokens).toHaveLength(26);
   });
 

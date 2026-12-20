@@ -123,7 +123,7 @@ pnpm --filter @studhub/api start migrate  # то же самое через пр
 | `pnpm verify` | `pnpm check` и тесты с коротким выводом                                                          |
 
 Перед коммитом и пушем запускайте `pnpm verify`. CI (`.github/workflows/ci.yml`) на каждый PR и push в `main`
-запускает `pnpm check`, сборку админки (`pnpm --filter @studhub/admin build`), `pnpm db:check`, `pnpm gen:client:check`, `pnpm ac:check`, `pnpm test:api`, `pnpm test` и `pnpm test:e2e` на Postgres 18. Браузеры Playwright кэшируются по `pnpm-lock.yaml`. На PR он ещё запускает `pnpm spec:check --changed`.
+запускает `pnpm check`, сборку админки (`pnpm --filter @studhub/admin build`), `pnpm db:check`, `pnpm gen:client:check`, `pnpm test:api`, `pnpm test` и `pnpm test:e2e` на Postgres 18. Браузеры Playwright кэшируются по `pnpm-lock.yaml`. Группа тестов `legacy-process` выполняется только локально. CI не читает карточки и не меняет их статусы.
 
 Git-хуки (`lefthook.yml`):
 
@@ -179,8 +179,7 @@ pnpm factory status           # текущий этап задачи из фай
 и worktree от `origin/main`, записывает права задачи и модель воркера в настройки worktree. Затем фабрика запускает
 `sh-red-tests` и печатает бриф. После проверки коммита красных тестов фабрика запускает воркера через `codex exec`. Корневая сессия вызывает `factory next`, когда воркер вернёт сигнал «готово». `factory next`
 одной командой проходит проверки DoD, ревьюера, круги, push, PR и CI; `factory merge` после добра владельца коммитит
-статус Merged, сливает squash, удаляет ветку и worktree, подтягивает `main` и архивирует подсессию. Статус Done ставит
-шаг `deploy` (скрипт `scripts/mark-done.mjs`) после успешной выкладки.
+статус Merged, сливает squash, удаляет ветку и worktree, подтягивает `main` и архивирует подсессию. После успешной выкладки статус Done нужно подтвердить локально.
 
 В приложении задачу стартует скилл `/ready` (`.claude/skills/ready/SKILL.md`), его набирает только владелец.
 `/ready SH-NNN` вызывает `pnpm factory ready SH-NNN`, запускает воркера через Codex и показывает фразы
