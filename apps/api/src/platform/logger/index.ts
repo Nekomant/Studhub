@@ -9,12 +9,21 @@ const MASK = "[Redacted]";
 
 const EMAIL = /(?<![\p{L}\d_+.'%-])[\p{L}\d_+.'%-]+@[\p{L}\d-]+(?:\.[\p{L}\d-]+)+/gu;
 const UUID = /\b[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}\b/i;
-const DATE_OR_TIME = /\b(?:\d{4}-\d{2}-\d{2}|\d{2}\.\d{2}\.\d{4}|\d{1,2}:\d{2}(?::\d{2}(?:[.,]\d+)?)?)\b/;
+const DATE_OR_TIME = /\b(?:\d{4}-\d{2}-\d{2}|\d{2}\.\d{2}\.\d{4}|\d{1,2}:\d{2}(?::\d{2})?)\b/;
 const PRESERVED = new RegExp(`(${UUID.source}|${DATE_OR_TIME.source})`, "gi");
 const PHONE_DIGITS = /(?<!\d)(?:\+|\()?\d(?:[\s().-]*\d){9,14}/;
 const PHONE = new RegExp(`${PHONE_DIGITS.source}(?!\\d)`, "g");
 // В списке номеров останавливаемся на первом пробеле, после которого есть ещё один телефон.
 const BEFORE_PHONE = new RegExp(`${PHONE_DIGITS.source}?(?=\\s+${PHONE.source})`, "g");
+
+const MILLIS_BEFORE_PHONE = new RegExp(`^[.,]\\d{3}(?=\\s+${PHONE.source})`);
+
+function maskPhones(part: string, previous?: string): string {
+  // После времени запятая может отделять сам телефон. Сохраняем миллисекунды,
+  // только если за ними начинается самостоятельный номер.
+  const millis = previous?.includes(":") ? (part.match(MILLIS_BEFORE_PHONE)?.[0] ?? "") : "";
+  return millis + part.slice(millis.length).replace(BEFORE_PHONE, MASK).replace(PHONE, MASK);
+}
 
 function maskContacts(text: string): string {
   // Сначала адрес целиком: его локальная часть может быть UUID.
@@ -23,7 +32,7 @@ function maskContacts(text: string): string {
   // Не даём шаблону телефона захватить цифры соседней даты, времени или UUID.
   return masked
     .split(PRESERVED)
-    .map((part, index) => (index % 2 ? part : part.replace(BEFORE_PHONE, MASK).replace(PHONE, MASK)))
+    .map((part, index, parts) => (index % 2 ? part : maskPhones(part, parts[index - 1])))
     .join("");
 }
 
