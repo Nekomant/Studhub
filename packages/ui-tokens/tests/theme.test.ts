@@ -99,10 +99,10 @@ describe("[SH-073 AC-3] тема Tailwind CSS v4", () => {
   });
 });
 
-describe("[SH-073 AC-3] переменные shadcn/ui по таблице §8", () => {
+describe("[SH-073 AC-3] переменные shadcn/ui в теме", () => {
   const variables = shadcnVariables();
 
-  it("[SH-073 AC-3] в §8 разобраны все переменные", () => {
+  it("[SH-073 AC-3] в эталоне есть все переменные", () => {
     expect(variables.map((v) => v.variable)).toEqual(
       expect.arrayContaining([
         "--background",

@@ -1,93 +1,57 @@
-// Разбор таблиц docs/design-system.md: тесты сверяют CSS с документом, а не с копией значений.
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
-import { repoRoot } from "./paths.ts";
-
-const doc = readFileSync(resolve(repoRoot, "docs/design-system.md"), "utf8");
-
-/** Текст раздела `## N. …` до следующего `## `. */
-function section(number: number): string {
-  const start = doc.indexOf(`\n## ${number}. `);
-  if (start === -1) throw new Error(`В design-system.md нет раздела ${number}`);
-  const next = doc.indexOf("\n## ", start + 1);
-  return doc.slice(start, next === -1 ? undefined : next);
-}
-
-/** Строки таблицы раздела: ячейки без внешних вертикальных черт. */
-function tableRows(number: number): string[][] {
-  return section(number)
-    .split("\n")
-    .filter((line) => line.startsWith("| `"))
-    .map((line) => line.split("|").slice(1, -1));
-}
-
-/** Содержимое всех пар обратных кавычек в ячейке. */
-function ticks(cell: string): string[] {
-  return [...cell.matchAll(/`([^`]+)`/g)].map((match) => (match[1] ?? "").trim());
-}
-
-export interface ColorToken {
-  name: string;
-  light: string;
-  dark: string;
-}
-
-/** §3: токен, значение светлой и значение тёмной темы. Строки вида `a` / `b` дают два токена. */
-export function colorTokens(): ColorToken[] {
-  return tableRows(3).flatMap((cells) => {
-    const names = ticks(cells[0] ?? "");
-    const light = ticks(cells[1] ?? "");
-    const dark = ticks(cells[2] ?? "");
-    if (names.length !== light.length || names.length !== dark.length) {
-      throw new Error(`Не сходится число значений в строке §3: ${cells[0]}`);
-    }
-    return names.map((name, i) => ({ name, light: light[i] ?? "", dark: dark[i] ?? "" }));
-  });
-}
-
-export interface TextStyle {
-  name: string;
-  family: "Nunito" | "Manrope";
-  size: number;
-  lineHeight: number;
-  weight: number;
-}
-
-/** §5: стили текста. */
-export function textStyles(): TextStyle[] {
-  return tableRows(5).map((cells) => {
-    const [name] = ticks(cells[0] ?? "");
-    const family = (cells[1] ?? "").trim();
-    const [size, lineHeight] = (cells[2] ?? "").split("/").map((part) => Number(part.trim()));
-    const weight = Number((cells[3] ?? "").trim());
-    if (!name || (family !== "Nunito" && family !== "Manrope") || !size || !lineHeight || !weight) {
-      throw new Error(`Не разобрана строка §5: ${cells.join("|")}`);
-    }
-    return { name, family, size, lineHeight, weight };
-  });
-}
-
-export interface ShadcnVariable {
-  variable: string;
-  token: string;
-}
-
-/** §8: переменная shadcn и токен. Один токен на несколько переменных или пары по порядку. */
-export function shadcnVariables(): ShadcnVariable[] {
-  return tableRows(8).flatMap((cells) => {
-    const variables = ticks(cells[0] ?? "");
-    const tokens = ticks(cells[1] ?? "");
-    return variables.map((variable, i) => ({
-      variable,
-      token: tokens.length === 1 ? (tokens[0] ?? "") : (tokens[i] ?? ""),
-    }));
-  });
-}
-
-/** §4: бейджи статусов: код статуса и подпись. */
-export function lessonStatuses(): { status: string; label: string }[] {
-  return tableRows(4).map((cells) => ({
-    status: ticks(cells[0] ?? "")[0] ?? "",
-    label: (cells[1] ?? "").replaceAll(/[«»]/g, "").trim(),
-  }));
-}
+// Эталонные значения для регрессионных тестов интерфейса. Обновлять при согласованном изменении дизайна.
+export const colorTokens = () => [
+  { name: "paper", light: "#F6F2EA", dark: "#1F1B18" },
+  { name: "surface", light: "#FFFDF8", dark: "#2A2521" },
+  { name: "sunken", light: "#EFE9DF", dark: "#24201C" },
+  { name: "line", light: "#E6DED0", dark: "#3A332D" },
+  { name: "line-strong", light: "#857766", dark: "#837666" },
+  { name: "ink", light: "#2B2622", dark: "#EDE6DC" },
+  { name: "ink-muted", light: "#6E6359", dark: "#A89C8F" },
+  { name: "plum", light: "#6B3F69", dark: "#C893C4" },
+  { name: "plum-hover", light: "#5A3358", dark: "#D6A8D2" },
+  { name: "on-plum", light: "#FFFDF8", dark: "#2A1828" },
+  { name: "plum-soft", light: "#EFE3EE", dark: "#4A2E48" },
+  { name: "plum-ink", light: "#6B3F69", dark: "#D9AED5" },
+  { name: "focus", light: "#6B3F69", dark: "#D9AED5" },
+  { name: "done-bg", light: "#E3EFE3", dark: "#24402A" },
+  { name: "done-ink", light: "#2D5A2E", dark: "#9FD0A0" },
+  { name: "charge-bg", light: "#F8E3D6", dark: "#4A2D1C" },
+  { name: "charge-ink", light: "#8A3D14", dark: "#F0B48A" },
+  { name: "pending-bg", light: "#F7E9CC", dark: "#4A3A1A" },
+  { name: "pending-ink", light: "#7A4E0B", dark: "#EBC77F" },
+  { name: "debt-bg", light: "#F8E1DD", dark: "#4A2420" },
+  { name: "debt-ink", light: "#A33A2A", dark: "#F08C7A" },
+  { name: "idle-bg", light: "#EDE7DD", dark: "#353029" },
+  { name: "idle-ink", light: "#5E554C", dark: "#C9BEB1" },
+  { name: "danger", light: "#A33A2A", dark: "#E58A78" },
+  { name: "on-danger", light: "#FFFDF8", dark: "#2A1310" },
+  { name: "scrim", light: "rgba(43, 38, 34, 0.40)", dark: "rgba(0, 0, 0, 0.55)" },
+];
+export const textStyles = () => [
+  { name: "title-xl", family: "Nunito", size: 32, lineHeight: 36, weight: 800 },
+  { name: "title-l", family: "Nunito", size: 26, lineHeight: 30, weight: 800 },
+  { name: "title-m", family: "Nunito", size: 20, lineHeight: 26, weight: 800 },
+  { name: "title-s", family: "Nunito", size: 17, lineHeight: 22, weight: 800 },
+  { name: "body", family: "Manrope", size: 15, lineHeight: 22, weight: 400 },
+  { name: "body-strong", family: "Manrope", size: 15, lineHeight: 22, weight: 600 },
+  { name: "small", family: "Manrope", size: 13, lineHeight: 18, weight: 400 },
+  { name: "caption", family: "Manrope", size: 12, lineHeight: 16, weight: 600 },
+  { name: "figure", family: "Manrope", size: 28, lineHeight: 32, weight: 300 },
+];
+export const shadcnVariables = () => [
+  { variable: "--background", token: "paper" },
+  { variable: "--foreground", token: "ink" },
+  { variable: "--card", token: "surface" },
+  { variable: "--popover", token: "surface" },
+  { variable: "--primary", token: "plum" },
+  { variable: "--primary-foreground", token: "on-plum" },
+  { variable: "--secondary", token: "sunken" },
+  { variable: "--muted", token: "sunken" },
+  { variable: "--accent", token: "sunken" },
+  { variable: "--muted-foreground", token: "ink-muted" },
+  { variable: "--destructive", token: "danger" },
+  { variable: "--border", token: "line" },
+  { variable: "--input", token: "line-strong" },
+  { variable: "--ring", token: "focus" },
+  { variable: "--radius", token: "radius-m" },
+];

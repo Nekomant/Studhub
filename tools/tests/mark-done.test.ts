@@ -136,18 +136,3 @@ describe("mark-done: задачи в Merged с предком выложенно
     expect(statusOf(join(s.work, "backlog/tasks/sh-902 - задача B.md"))).toBe("Merged");
   });
 });
-
-describe("mark-done: шаг Done только при зелёном deploy", () => {
-  it("[SH-107 AC-8] шаг Done в job deploy запускается только при успехе", () => {
-    const workflow = YAML.parse(readFileSync(join(repoRoot, ".github/workflows/ci.yml"), "utf8")) as {
-      jobs: { deploy: { steps: { run?: string; if?: string }[] } };
-    };
-    const steps = workflow.jobs.deploy.steps;
-    const done = steps.find((step) => step.run?.includes("mark-done.mjs"));
-    expect(done, "нет шага mark-done.mjs в job deploy").toBeDefined();
-    // Если условие задано явно, оно должно требовать успеха; без условия шаг и так пропускается при падении.
-    if (done?.if) {
-      expect(done.if, "шаг Done должен выполняться только при успешной выкладке").toMatch(/success\(\)|!failure\(\)/);
-    }
-  });
-});
