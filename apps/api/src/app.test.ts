@@ -1,6 +1,6 @@
 import { Writable } from "node:stream";
 import { createRoute, type OpenAPIHono } from "@hono/zod-openapi";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { createApp } from "./app.ts";
 import { createLogger } from "./platform/logger/index.ts";
@@ -73,5 +73,53 @@ describe("ошибки API", () => {
     expect(text).not.toContain("hunter2");
     expect(text).not.toContain("secret.ts");
     expect(text).not.toContain("stack");
+  });
+});
+
+describe("диагностика ошибок в production", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("[SH-074 AC-3] каждый ответ 500 сохраняет контракт, в журнале разные requestId без деталей исключения", async () => {
+    vi.stubEnv("NODE_ENV", "production");
+    const lines: string[] = [];
+    const logger = createLogger({
+      level: "info",
+      destination: {
+        write(line) {
+          lines.push(line);
+        },
+      },
+    });
+    const app = createApp({
+      logger,
+      checkDb: async () => {},
+      extraRoutes(api) {
+        api.get("/_test/boom", () => {
+          throw new TypeError("private-detail anna@example.com +79161234567");
+        });
+      },
+    });
+    for (let i = 0; i < 2; i++) {
+      const response = await app.request("/api/v1/_test/boom");
+      expect(await expectProblem(response, 500, "internal_error")).toEqual({
+        type: "about:blank",
+        title: "Внутренняя ошибка сервера",
+        status: 500,
+        code: "internal_error",
+      });
+    }
+    expect(lines).toHaveLength(2);
+    const ids = new Set<string>();
+    for (const line of lines) {
+      expect(line).not.toMatch(/private-detail|anna@example\.com|79161234567|"stack"/);
+      const record = JSON.parse(line);
+      expect(record.err.type).toBe("TypeError");
+      expect(record.code ?? record.err.code).toBe("internal_error");
+      expect(record.requestId).toMatch(/\S/);
+      ids.add(record.requestId);
+    }
+    expect(ids.size).toBe(2);
   });
 });
