@@ -1,4 +1,4 @@
-import pino, { type DestinationStream, type Logger } from "pino";
+import pino, { type Bindings, type ChildLoggerOptions, type DestinationStream, type Logger } from "pino";
 
 export type { Logger };
 
@@ -9,9 +9,12 @@ const MASK = "[Redacted]";
 
 const EMAIL = /(?<![\p{L}\d_+.'%-])[\p{L}\d_+.'%-]+@[\p{L}\d-]+(?:\.[\p{L}\d-]+)+/gu;
 const UUID = /\b[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}\b/i;
-const DATE_OR_TIME = /\b(?:\d{4}-\d{2}-\d{2}|\d{2}\.\d{2}\.\d{4}|\d{1,2}:\d{2}(?::\d{2})?)\b/;
+const DATE_OR_TIME = /\b(?:\d{4}-\d{2}-\d{2}|\d{2}\.\d{2}\.\d{4}|\d{1,2}:\d{2}(?::\d{2}(?:[.,]\d+)?)?)\b/;
 const PRESERVED = new RegExp(`(${UUID.source}|${DATE_OR_TIME.source})`, "gi");
-const PHONE = /(?<!\d)(?:\+|\()?\d(?:[\s().-]*\d){9,14}(?!\d)/g;
+const PHONE_DIGITS = /(?<!\d)(?:\+|\()?\d(?:[\s().-]*\d){9,14}/;
+const PHONE = new RegExp(`${PHONE_DIGITS.source}(?!\\d)`, "g");
+// В списке номеров останавливаемся на первом пробеле, после которого есть ещё один телефон.
+const BEFORE_PHONE = new RegExp(`${PHONE_DIGITS.source}?(?=\\s+${PHONE.source})`, "g");
 
 function maskContacts(text: string): string {
   // Сначала адрес целиком: его локальная часть может быть UUID.
@@ -20,7 +23,7 @@ function maskContacts(text: string): string {
   // Не даём шаблону телефона захватить цифры соседней даты, времени или UUID.
   return masked
     .split(PRESERVED)
-    .map((part, index) => (index % 2 ? part : part.replace(PHONE, MASK)))
+    .map((part, index) => (index % 2 ? part : part.replace(BEFORE_PHONE, MASK).replace(PHONE, MASK)))
     .join("");
 }
 
@@ -41,11 +44,9 @@ export function maskSensitive(value: unknown): unknown {
 }
 
 export function createLogger(options: { level: string; destination?: DestinationStream }): Logger {
-  return pino(
+  const logger = pino(
     {
       level: options.level,
-      // Pino применяет сериализатор err и к полям при создании child().
-      serializers: { err: maskSensitive },
       hooks: {
         logMethod(args, method) {
           // Pino сам копирует Error.message в msg. Убираем исключения до подстановок.
@@ -54,11 +55,25 @@ export function createLogger(options: { level: string; destination?: Destination
           method.apply(this, safe as typeof args);
         },
         streamWrite(line) {
-          // Только здесь доступны и готовое msg, и поля, заданные при создании child().
+          // Маскируем контакты, собранные из нескольких подстановок в msg.
           return `${JSON.stringify(maskSensitive(JSON.parse(line)))}\n`;
         },
       },
     },
     options.destination,
   );
+
+  // Pino сериализует поля child сразу, до вызова logMethod. Дочерние логгеры наследуют эти методы.
+  const { child, setBindings } = logger;
+  logger.child = function <Levels extends string = never>(
+    this: Logger,
+    bindings: Bindings,
+    options?: ChildLoggerOptions<Levels>,
+  ) {
+    return (child<Levels>).call(this, maskSensitive(bindings) as Bindings, options);
+  };
+  logger.setBindings = function (bindings) {
+    setBindings.call(this, maskSensitive(bindings) as Bindings);
+  };
+  return logger;
 }
