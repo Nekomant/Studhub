@@ -426,3 +426,77 @@ test("[SH-025 AC-9] согласия по 403 при загрузке карто
   await expect(page).toHaveURL(/consent/);
   await expect(page.getByText("Вера")).toHaveCount(0);
 });
+test("[SH-025 AC-9] выход в соседней вкладке отменяет даже незавершённый вход", async ({ page, context }) => {
+  await setup(page, 1);
+  const other = await context.newPage();
+  await signedIn(other);
+  await other.route("**/api/v1/auth/logout", (r) => r.fulfill({ status: 204 }));
+  await other.goto("/today");
+  const pending = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  await page.route("**/api/v1/me", async (r) => {
+    if (new URL(r.request().frame().url()).pathname === "/login") return r.fulfill({ status: 401, json: {} });
+    pending.resolve();
+    await release.promise;
+    await r.fallback();
+  });
+  await page.goto(overview);
+  await pending.promise;
+  await expect(page.getByText("Загрузка…")).toBeVisible();
+  await other.getByRole("button", { name: "Выйти" }).click();
+  try {
+    await expect(page).toHaveURL(/login/);
+  } finally {
+    release.resolve();
+  }
+  await expect(page.getByText("Войти с Яндекс ID")).toBeVisible();
+  await expect(page.getByText("Вера")).toHaveCount(0);
+});
+test("[SH-025 AC-8] нельзя отменить уже отправленное создание и потерять сверку", async ({ page }) => {
+  await setup(page, 2);
+  await create(page);
+  const gate = Promise.withResolvers<void>();
+  await page.route(base + "/students", async (r) => {
+    await gate.promise;
+    await r.abort();
+  });
+  await save(page).click();
+  await expect(page.getByRole("button", { name: "Сохраняется…" })).toBeDisabled();
+  await page.getByRole("link", { name: "Сегодня" }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(page).toHaveURL("/students/new");
+  gate.resolve();
+  await expect(page.getByRole("checkbox", { name: /дубл/ })).toBeVisible();
+  await expect(save(page)).toBeDisabled();
+});
+test("[SH-025 AC-6] позднее чтение списка и попытка ухода во время PATCH", async ({ page }) => {
+  await setup(page, 1);
+  const gate = Promise.withResolvers<void>();
+  const initial = Promise.withResolvers<void>();
+  await page.route(
+    base + "/students?*",
+    async (r) => {
+      initial.resolve();
+      await gate.promise;
+      await r.fulfill({ json: { items: [row(0)] } });
+    },
+    { times: 1 },
+  );
+  await page.goto("/students/" + id + "/edit");
+  await initial.promise;
+  await field(page, "Имя").fill("Саша");
+  const patch = Promise.withResolvers<void>();
+  await page.route(base + "/students/" + id, async (r) => {
+    await patch.promise;
+    await r.fallback();
+  });
+  await save(page).click();
+  await expect(page.getByRole("button", { name: "Сохраняется…" })).toBeDisabled();
+  await page.getByRole("link", { name: "Сегодня" }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  patch.resolve();
+  await expect(page).toHaveURL(overview);
+  gate.resolve();
+  await expect(links(page)).toContainText("Саша");
+  await expect(page.getByRole("heading", { name: "Саша" })).toBeVisible();
+});

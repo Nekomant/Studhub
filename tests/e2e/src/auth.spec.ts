@@ -205,7 +205,7 @@ test("[SH-021 AC-4] при consent_incomplete клиент запрашивае�
   expect(attempts).toBe(2);
 });
 
-// Оба сценария OAuth используют одного пользователя и выполняются по очереди.
+// Сценарии OAuth используют одного пользователя и выполняются по очереди.
 test.describe.configure({ mode: "default" });
 test("[SH-022 AC-4] выход из одной и из обеих сессий OAuth", async ({ page, browser }) => {
   const other = await browser.newPage();
@@ -247,8 +247,6 @@ test("[SH-022 AC-4] выход из одной и из обеих сессий O
   }
 });
 
-// Оба сквозных сценария используют один тестовый аккаунт. Первый вход остаётся за UC-01.
-test.describe.configure({ mode: "default" });
 test("[SH-025 AC-3] UC-11 через тестовый OAuth и API", async ({ page }) => {
   await page.goto("/");
   await login(page).click();
