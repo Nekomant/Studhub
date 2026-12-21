@@ -2,17 +2,26 @@ import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import pg from "pg";
 import { beforeAll, expect, it } from "vitest";
-import { queryDatabase } from "./support/postgres.ts";
 import { startTestApp, type TestApp } from "./support/test-app.ts";
 
 let app: TestApp;
+let fixtures: pg.Client;
 const now = "2030-01-01T22:00:00.000Z";
 beforeAll(async () => {
   app = await startTestApp();
   await app.setClock(now);
-  return () => app.stop();
+  // SQL-проверки используют одно соединение с копией БД этого файла.
+  // Параллельные HTTP-запросы по-прежнему проходят через пул самого сервера.
+  fixtures = new pg.Client({ connectionString: app.databaseUrl });
+  await fixtures.connect();
+  return async () => {
+    await fixtures.end();
+    await app.stop();
+  };
 });
-const query = (sql: string, params: unknown[] = []) => queryDatabase(app.databaseUrl, sql, params);
+async function query(sql: string, params: unknown[] = []) {
+  return (await fixtures.query<Record<string, unknown>>(sql, params)).rows;
+}
 const root = "/api/v1/workspaces/{wid}/students";
 const card = `${root}/{id}`,
   goals = `${card}/goals`,
@@ -120,11 +129,13 @@ const get = (u: User) => call(u, "get", card, 200);
 const patch = (u: User, body: object) => call(u, "patch", card, 200, body);
 const archive = (id: string) => query("update student set status='archived', archived_at=now() where id=$1", [id]);
 async function counts(u: User) {
-  return Promise.all(
-    ["student", "student_price", "goal"].map(
-      async (table) => (await query(`select * from ${table} where workspace_id=$1`, [u.wid])).length,
-    ),
+  const [row] = await query(
+    `select (select count(*)::int from student where workspace_id=$1) as students,
+            (select count(*)::int from student_price where workspace_id=$1) as prices,
+            (select count(*)::int from goal where workspace_id=$1) as goals`,
+    [u.wid],
   );
+  return [row?.students, row?.prices, row?.goals];
 }
 
 it("[SH-024 AC-1] миграция работает на пустой базе и поверх существующего кабинета", async () => {
