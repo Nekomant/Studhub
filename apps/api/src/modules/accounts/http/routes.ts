@@ -6,17 +6,9 @@ import type { AccountsRepository } from "../db/repository.ts";
 import { clientAddress } from "./address.ts";
 
 const documentSchema = z.object({ kind: z.enum(["pd_processing", "terms"]), version: z.string().min(1) });
-const timezone = z
-  .string()
-  .min(1)
-  .refine((value) => {
-    try {
-      new Intl.DateTimeFormat("en", { timeZone: value });
-      return true;
-    } catch {
-      return false;
-    }
-  }, "Неизвестный часовой пояс");
+
+import { settingsName, timezone, validateSettings } from "../../../platform/validation/settings.ts";
+
 const profileSchema = z.object({
   id: z.uuid(),
   displayName: z.string(),
@@ -59,6 +51,34 @@ export function accountRoutes(deps: {
     if (!profile) throw unauthenticated();
     return c.json(profile, 200);
   });
+
+  const update = createRoute({
+    method: "patch",
+    path: "/me",
+    security,
+    middleware: [requireSession(deps)] as const,
+    request: {
+      body: {
+        required: true,
+        content: { "application/json": { schema: z.strictObject({ displayName: settingsName, timezone }).partial() } },
+      },
+    },
+    responses: {
+      204: { description: "Профиль обновлён" },
+      400: { description: "Неверный формат запроса", content: problem },
+      401: unauthorized,
+      403: { description: "Недопустимый Origin", content: problem },
+      422: { description: "Ошибка в полях профиля", content: problem },
+    },
+  });
+  app.openapi(
+    update,
+    async (c) => {
+      await c.var.accounts.updateProfile(c.var.session, c.req.valid("json"), deps.clock.now());
+      return c.body(null, 204);
+    },
+    validateSettings,
+  );
 
   const accept = createRoute({
     method: "post",

@@ -91,13 +91,13 @@ export function requireSession(deps: AuthDeps, options: { endingSession?: boolea
   });
 }
 
-type WorkspaceContext = Exclude<Awaited<ReturnType<AccountsRepository["workspaceAccess"]>>, string>;
+export type WorkspaceContext = Exclude<Awaited<ReturnType<AccountsRepository["workspaceAccess"]>>, string>;
 
-// Подключается после requireSession к маршрутам с параметром workspaceId.
+// Подключается после requireSession к маршрутам с параметром wid.
 export const requireWorkspace = createMiddleware<{
   Variables: SessionEnv["Variables"] & { workspace: WorkspaceContext };
 }>(async (c, next) => {
-  const id = z.uuid().safeParse(c.req.param("workspaceId"));
+  const id = z.uuid().safeParse(c.req.param("wid"));
   const access = id.success ? await c.var.accounts.workspaceAccess(c.var.session, id.data) : "not_found";
   if (access === "consent_required") throw new ProblemError({ status: 403, code: access, title: "Требуется согласие" });
   if (access === "not_found") throw new ProblemError({ status: 404, code: access, title: "Кабинет не найден" });
