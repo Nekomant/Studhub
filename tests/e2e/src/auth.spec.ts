@@ -40,6 +40,9 @@ async function profile(page: Page, returning = false, guest = false) {
     guest = true;
     return route.fulfill({ status: 204 });
   });
+  return () => {
+    required = [processing, terms];
+  };
 }
 async function accept(page: Page) {
   await page.getByRole("checkbox", { name: /обработку персональных данных/ }).check();
@@ -130,4 +133,74 @@ test("[SH-021 AC-6] UC-01 и UC-02 через тестовый OAuth", async ({ 
   await login(page).click();
   await expect(page).toHaveURL(/\/today$/);
   await expect(page.getByText(/Тестовый преподаватель/)).toBeVisible();
+});
+
+async function pauseOnConsent(page: Page) {
+  const now = new Date("2026-01-01T12:00:00Z");
+  await page.clock.install({ time: now });
+  await page.clock.pauseAt(new Date(now.getTime() + 60000));
+  await page.goto("/consent");
+}
+
+test("[SH-021 AC-3] после обрыва сети клиент повторяет сохранение через секунду", async ({ page }) => {
+  await profile(page);
+  let attempts = 0;
+  await page.route("**/api/v1/me/consents", (route) => (++attempts === 1 ? route.abort() : route.fallback()));
+  await pauseOnConsent(page);
+  await accept(page);
+  await expect(page.getByText("Повтор через 1 с")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Сохраняется…" })).toBeDisabled();
+  await page.clock.fastForward(999);
+  expect(attempts).toBe(1);
+  await page.clock.fastForward(1);
+  await expect(page).toHaveURL(/\/onboarding\/settings$/);
+  expect(attempts).toBe(2);
+});
+
+test("[SH-021 AC-3] после пяти повторов при 503 доступен ручной повтор", async ({ page }) => {
+  await profile(page);
+  const bodies: unknown[] = [];
+  await page.route("**/api/v1/me/consents", (route) => {
+    bodies.push(route.request().postDataJSON());
+    if (bodies.length === 7) return route.fallback();
+    return route.fulfill({ status: 503, json: { code: "unavailable" } });
+  });
+  await pauseOnConsent(page);
+  await accept(page);
+  for (const [index, seconds] of [1, 2, 4, 8, 16].entries()) {
+    await expect(page.getByText(`Повтор через ${seconds} с`, { exact: true })).toBeVisible();
+    await page.clock.fastForward(seconds * 1000 - 1);
+    expect(bodies).toHaveLength(index + 1);
+    await page.clock.fastForward(1);
+  }
+  await expect(page.getByText("Не сохранено. Повторить?")).toBeVisible();
+  await page.clock.fastForward(60000);
+  expect(bodies).toHaveLength(6);
+  await page.getByRole("button", { name: "Повторить" }).click();
+  await expect(page).toHaveURL(/\/onboarding\/settings$/);
+  expect(bodies).toEqual(Array(7).fill(bodies[0]));
+});
+
+test("[SH-021 AC-4] при consent_incomplete клиент запрашивает актуальные согласия", async ({ page }) => {
+  const change = await profile(page, true);
+  let attempts = 0;
+  await page.route("**/api/v1/me/consents", (route) => {
+    if (++attempts > 1) return route.fallback();
+    change();
+    return route.fulfill({ status: 422, json: { code: "consent_incomplete" } });
+  });
+  await pauseOnConsent(page);
+  await page.getByRole("checkbox").check();
+  await start(page).click();
+  await expect(page.getByRole("alert")).toContainText("Список документов изменился");
+  const boxes = page.getByRole("checkbox");
+  await expect(boxes).toHaveCount(2);
+  await expect(boxes.first()).not.toBeChecked();
+  await expect(boxes.last()).not.toBeChecked();
+  await expect(start(page)).toBeDisabled();
+  await page.clock.fastForward(60000);
+  expect(attempts).toBe(1);
+  await accept(page);
+  await expect(page).toHaveURL(/\/today$/);
+  expect(attempts).toBe(2);
 });

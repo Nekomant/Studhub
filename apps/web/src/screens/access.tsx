@@ -1,6 +1,6 @@
 import type { Profile } from "@studhub/client-core";
 import type { ReactNode } from "react";
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { account, api } from "../api.ts";
 
 const errors = new Map([
@@ -94,34 +94,55 @@ export function Logout({ disabled = false }: { disabled?: boolean }) {
   );
 }
 
-function Consent({ profile, online }: { profile: Profile; online: boolean }) {
+const retryDelays = [1, 2, 4, 8, 16];
+
+function Consent({ profile, online, onChanged }: { profile: Profile; online: boolean; onChanged: () => void }) {
   const updated = profile.workspaces.length > 0;
   const documents = profile.consentsRequired;
   const [checked, setChecked] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
-  const [failed, setFailed] = useState(false);
+  const [error, setError] = useState<"retry" | "failed" | null>(null);
+  const [delay, setDelay] = useState(0);
+  const pending = useRef<AbortController | null>(null);
+  useEffect(() => () => pending.current?.abort(), []);
+
   async function save() {
+    const controller = new AbortController();
+    pending.current = controller;
+    const { signal } = controller;
     setBusy(true);
-    setFailed(false);
+    setError(null);
+    // API записывает каждую недостающую версию один раз под блокировкой пользователя.
+    const body = {
+      consents: documents.map(({ kind, version }) => ({ kind, version })),
+      timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    };
     try {
-      const result = await api.POST("/api/v1/me/consents", {
-        body: {
-          consents: documents.map(({ kind, version }) => ({ kind, version })),
-          timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-        },
-      });
-      if (result.data) {
-        if (updated) sessionStorage.removeItem(key);
-        location.replace(updated ? "/today" : onboardingPath);
+      for (const seconds of [0, ...retryDelays]) {
+        if (seconds) {
+          setDelay(seconds);
+          await new Promise((resolve) => window.setTimeout(resolve, seconds * 1000));
+          if (signal.aborted) return;
+          setDelay(0);
+        }
+        const result = await api.POST("/api/v1/me/consents", { body, signal }).catch(() => null);
+        if (signal.aborted) return;
+        if (!result || result.response.status >= 500) continue;
+        if (result.data) {
+          if (updated) sessionStorage.removeItem(key);
+          location.replace(updated ? "/today" : onboardingPath);
+          return;
+        }
+        const code = result.error?.code;
+        if (code === "consent_version_outdated" || code === "consent_incomplete") {
+          onChanged();
+          await account.refresh();
+          return;
+        }
+        setError("failed");
         return;
       }
-      if (result.error?.code === "consent_version_outdated") {
-        await account.refresh();
-        return;
-      }
-      setFailed(true);
-    } catch {
-      setFailed(true);
+      setError("retry");
     } finally {
       setBusy(false);
     }
@@ -163,9 +184,10 @@ function Consent({ profile, online }: { profile: Profile; online: boolean }) {
         </div>
       ))}
       {!online && <p role="alert">Нет сети. Для сохранения нужен интернет</p>}
-      {failed && (
+      {delay > 0 && <p role="status">Повтор через {delay} с</p>}
+      {error && (
         <p role="alert" className="text-danger">
-          Не удалось сохранить согласия. Попробуйте ещё раз.
+          {error === "retry" ? "Не сохранено. Повторить?" : "Не удалось сохранить согласия. Проверьте данные."}
         </p>
       )}
       <button
@@ -174,7 +196,7 @@ function Consent({ profile, online }: { profile: Profile; online: boolean }) {
         disabled={busy || !online || checked.length !== documents.length}
         onClick={save}
       >
-        {busy ? "Сохраняем…" : "Начать"}
+        {busy ? "Сохраняется…" : error === "retry" ? "Повторить" : "Начать"}
       </button>
       <Logout disabled={busy} />
     </>
@@ -199,6 +221,7 @@ function Onboarding() {
 }
 
 export function Access({ children }: { children: ReactNode }) {
+  const [changed, setChanged] = useState(false);
   const session = useSyncExternalStore(account.session.listen, account.session.get);
   const online = useSyncExternalStore(watchNetwork, () => navigator.onLine);
   useEffect(() => {
@@ -237,7 +260,10 @@ export function Access({ children }: { children: ReactNode }) {
         {guest && login ? (
           <Login online={online} />
         ) : session.state === "active" && required && consent ? (
-          <Consent profile={session.profile} online={online} />
+          <>
+            {changed && <p role="alert">Список документов изменился. Прочитайте их и подтвердите согласие заново.</p>}
+            <Consent profile={session.profile} online={online} onChanged={() => setChanged(true)} />
+          </>
         ) : session.state === "active" && !required && onboarding ? (
           <Onboarding />
         ) : session.state === "unavailable" && online ? (
