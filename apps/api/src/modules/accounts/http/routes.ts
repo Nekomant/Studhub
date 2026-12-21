@@ -1,6 +1,7 @@
 import { createRoute, OpenAPIHono, z } from "@hono/zod-openapi";
 import type { Clock } from "../../../platform/clock/index.ts";
 import { ProblemError, problemSchema } from "../../../platform/errors/problem.ts";
+import { avatarSource, loadAvatar } from "../../../platform/oauth/avatar.ts";
 import { clearSessionCookie, requireSession, unauthenticated } from "../../../platform/sessions/index.ts";
 import type { AccountsRepository } from "../db/repository.ts";
 import { clientAddress } from "./address.ts";
@@ -19,6 +20,7 @@ const profileSchema = z.object({
 });
 
 export function accountRoutes(deps: {
+  avatarRequest?: typeof fetch | undefined;
   accounts?: AccountsRepository | undefined;
   clock: Clock;
   publicHttps?: boolean | undefined;
@@ -49,9 +51,38 @@ export function accountRoutes(deps: {
   app.openapi(me, async (c) => {
     const profile = await c.var.accounts.profile(c.var.session);
     if (!profile) throw unauthenticated();
-    return c.json(profile, 200);
+    return c.json(
+      { ...profile, avatarUrl: avatarSource(profile.avatarUrl) ? "/api/v1/me/avatar" : profile.avatarUrl },
+      200,
+    );
   });
 
+  const binary = { schema: z.string().openapi({ format: "binary" }) };
+  const avatar = createRoute({
+    method: "get",
+    path: "/me/avatar",
+    security,
+    middleware: [requireSession(deps)] as const,
+    responses: {
+      200: {
+        description: "Аватар текущего пользователя",
+        content: { "image/png": binary, "image/jpeg": binary, "image/webp": binary },
+      },
+      401: unauthorized,
+      404: { description: "Фото отсутствует или недоступно", content: problem },
+    },
+  });
+  app.openapi(avatar, async (c) => {
+    const profile = await c.var.accounts.profile(c.var.session);
+    if (!profile) throw unauthenticated();
+    const photo = await loadAvatar(profile.avatarUrl, deps.avatarRequest);
+    if (!photo) throw new ProblemError({ status: 404, code: "not_found", title: "Аватар недоступен" });
+    return c.body(photo.bytes, 200, {
+      "Content-Type": photo.type,
+      "Cross-Origin-Resource-Policy": "same-origin",
+      "Cache-Control": "private, no-store",
+    });
+  });
   const update = createRoute({
     method: "patch",
     path: "/me",

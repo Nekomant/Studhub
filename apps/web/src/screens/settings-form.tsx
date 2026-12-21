@@ -1,5 +1,6 @@
 import type { Profile, paths } from "@studhub/client-core";
 import { useQueryClient } from "@tanstack/react-query";
+import { useBlocker } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
 import { account, api } from "../api.ts";
 import { validZone, ZoneField } from "./zones.tsx";
@@ -21,6 +22,30 @@ function validate(name: string, value: string) {
   return max !== undefined && (!/^\d+$/.test(value) || Number(value) > max) ? `Введите целое число от 0 до ${max}` : "";
 }
 
+function UnsavedChanges() {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const blocker = useBlocker({ shouldBlockFn: () => true, withResolver: true });
+  useEffect(() => {
+    if (blocker.status === "blocked") dialog.current?.showModal();
+  }, [blocker.status]);
+  if (blocker.status !== "blocked") return null;
+  return (
+    <dialog
+      ref={dialog}
+      onCancel={blocker.reset}
+      className="m-auto max-w-sm rounded-xl bg-surface p-6 text-ink backdrop:bg-black/40"
+    >
+      <h3 className="title-m">Отменить изменения?</h3>
+      <p className="my-4">Если уйти, введённые данные потеряются.</p>
+      <button className="min-h-12 w-full rounded-lg bg-plum px-4 text-on-plum" type="button" onClick={blocker.reset}>
+        Продолжить редактирование
+      </button>
+      <button className="mt-2 min-h-12 w-full rounded-lg border border-line" type="button" onClick={blocker.proceed}>
+        Отменить изменения
+      </button>
+    </dialog>
+  );
+}
 type Props = { profile: Profile; online: boolean; workspace?: Workspace; proceed?: () => void };
 export function SettingsForm({ profile, workspace, online, proceed }: Props) {
   const cache = useQueryClient();
@@ -31,6 +56,9 @@ export function SettingsForm({ profile, workspace, online, proceed }: Props) {
   const [errors, setErrors] = useState<Errors>({});
   const [status, setStatus] = useState<"ready" | "busy" | "retry" | "saved" | "failed">("ready");
   const [key, setKey] = useState(() => crypto.randomUUID());
+  const [dirty, setDirty] = useState(false);
+  const [started, setStarted] = useState(false);
+  const [savedPolicy, setSavedPolicy] = useState("");
   const pending = useRef<AbortController | null>(null);
   useEffect(() => () => pending.current?.abort(), []);
   const busy = status === "busy";
@@ -87,8 +115,11 @@ export function SettingsForm({ profile, workspace, online, proceed }: Props) {
       lateCancelChargePct: Number(percent),
       noShowChargePct: Number(value("noShowChargePct")),
     };
+    const fingerprint = JSON.stringify({ ...policy, defaultTimezone: zone });
+    let saved = savedPolicy;
+    if (proceed) setStarted(true);
     async function submit() {
-      if (workspace || proceed) {
+      if (workspace || (proceed && saved !== fingerprint)) {
         if (!wid) throw Error();
         const body = workspace ? { ...policy, name: value("name") } : { ...policy, defaultTimezone: zone };
         const result = await api.PATCH(path, {
@@ -98,6 +129,8 @@ export function SettingsForm({ profile, workspace, online, proceed }: Props) {
           headers: { "Idempotency-Key": key },
         });
         if (!result.response.ok || workspace) return result;
+        saved = fingerprint;
+        setSavedPolicy(saved);
       }
       return api.PATCH("/api/v1/me", {
         body: proceed ? { timezone: zone } : { displayName: value("displayName"), timezone: zone },
@@ -141,6 +174,7 @@ export function SettingsForm({ profile, workspace, online, proceed }: Props) {
         const displayName = value("displayName");
         account.session.set({ state: "active", profile: { ...profile, displayName, timezone: zone } });
       }
+      setDirty(false);
       setStatus("saved");
       return;
     }
@@ -151,6 +185,7 @@ export function SettingsForm({ profile, workspace, online, proceed }: Props) {
       className="settings-form grid gap-4"
       noValidate
       onChange={() => {
+        setDirty(true);
         setStatus("ready");
         setKey(crypto.randomUUID());
       }}
@@ -159,6 +194,8 @@ export function SettingsForm({ profile, workspace, online, proceed }: Props) {
         if (online && !busy) void save(event.currentTarget);
       }}
     >
+      {!proceed && dirty && <UnsavedChanges />}
+      {savedPolicy && <p role="status">Кабинет сохранён. Осталось сохранить часовой пояс профиля.</p>}
       {!online && <p role="status">Нет сети. Доступен только просмотр.</p>}
       {status === "failed" && <p role="alert">Не удалось сохранить. Проверьте данные.</p>}
       {status === "retry" && <p role="alert">Не сохранено. Повторить?</p>}
@@ -176,6 +213,7 @@ export function SettingsForm({ profile, workspace, online, proceed }: Props) {
               input={field("timezone")}
               value={zone}
               change={(value) => {
+                setDirty(true);
                 setZone(value);
                 setErrors((prev) => ({ ...prev, timezone: "" }));
                 setStatus("ready");
@@ -232,7 +270,7 @@ export function SettingsForm({ profile, workspace, online, proceed }: Props) {
         </button>
       </fieldset>
       {status === "saved" && <p role="status">Сохранено</p>}
-      {proceed && (
+      {proceed && !started && (
         <button
           type="button"
           disabled={busy}

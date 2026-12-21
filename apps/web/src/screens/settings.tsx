@@ -62,9 +62,12 @@ export function Settings({ section }: { section: keyof typeof labels }) {
           <h2 className="title-m mb-4">{labels[section]}</h2>
           {section === "profile" && (
             <>
-              {profile.avatarUrl && (
+              {profile.avatarUrl === "/api/v1/me/avatar" && (
                 <img
                   src={profile.avatarUrl}
+                  onError={(e) => {
+                    e.currentTarget.hidden = true;
+                  }}
                   referrerPolicy="no-referrer"
                   className="mb-4 size-16 rounded-full object-cover"
                   alt="Аватар"

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { yandexAvatar } from "./avatar.ts";
 import { type Provider, ProviderUnavailable } from "./index.ts";
 export type YandexConfig = {
   clientId: string;
@@ -10,6 +11,8 @@ export type YandexConfig = {
 const profile = z.object({
   id: z.string().min(1),
   client_id: z.string(),
+  default_avatar_id: z.string().nullish(),
+  is_avatar_empty: z.boolean().optional(),
   default_email: z.email().nullish(),
   email_verified: z.boolean().optional(),
   display_name: z.string().nullish(),
@@ -69,6 +72,7 @@ export function yandex(config: YandexConfig): Provider {
       return {
         provider: "yandex",
         providerUserId: user.id,
+        avatarUrl: user.is_avatar_empty ? null : yandexAvatar(user.default_avatar_id),
         displayName: user.display_name?.trim() || user.real_name?.trim() || user.first_name?.trim() || "Преподаватель",
         email: user.default_email ?? null,
         emailVerified: Boolean(user.default_email && user.email_verified === true),

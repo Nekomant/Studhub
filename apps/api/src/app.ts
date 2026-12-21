@@ -19,6 +19,7 @@ import { testRoutes } from "./platform/testing/routes.ts";
 export const API_PREFIX = "/api/v1";
 
 export type AppDeps = {
+  avatarRequest?: typeof fetch;
   oauth?: import("./platform/oauth/yandex.ts").YandexConfig | undefined;
   vk?: import("./platform/oauth/vk.ts").VkConfig | undefined;
   logger: Logger;
@@ -124,7 +125,10 @@ export function createApp(deps: AppDeps): OpenAPIHono {
     requireWorkspace,
   );
   api.route("/", workspaceRoutes(deps.workspaces, clock));
-  api.route("/", accountRoutes({ accounts: deps.accounts, clock, publicHttps: deps.publicHttps }));
+  api.route(
+    "/",
+    accountRoutes({ avatarRequest: deps.avatarRequest, accounts: deps.accounts, clock, publicHttps: deps.publicHttps }),
+  );
   api.route(
     "/",
     oauthRoutes({

@@ -17,7 +17,7 @@ const initial = {
 };
 async function setup(page: Page, first = false) {
   let settings = { ...initial };
-  let user = { displayName: "Анна", timezone: "Europe/Samara", avatarUrl: "/favicon.svg" };
+  let user = { displayName: "Анна", timezone: "Europe/Samara", avatarUrl: "/api/v1/me/avatar" };
   const writes: unknown[] = [];
   await page.route("**/api/v1/me", (route) => {
     if (route.request().method() === "PATCH") {
@@ -91,8 +91,18 @@ test("[SH-022 AC-1] первые согласия, сохранение и пр�
 });
 test("[SH-022 AC-2] имя, аватар и поиск по городу", async ({ page }) => {
   await setup(page);
+  await page.route("**/api/v1/me/avatar", (route) =>
+    route.fulfill({
+      contentType: "image/png",
+      body: Buffer.from(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+        "base64",
+      ),
+    }),
+  );
   await page.goto(profile);
-  await expect(page.getByRole("img", { name: "Аватар" })).toHaveAttribute("src", "/favicon.svg");
+  await expect(page.getByRole("img", { name: "Аватар" })).toHaveAttribute("src", "/api/v1/me/avatar");
+  await expect(page.getByRole("img", { name: "Аватар" })).toHaveJSProperty("naturalWidth", 1);
   await page.getByLabel("Имя").fill("Ирина");
   await chooseZone(page);
   await save(page).click();
@@ -178,4 +188,48 @@ test("[SH-022 AC-7] оформление хранится на устройст�
   await page.emulateMedia({ colorScheme: "dark" });
   await expect(page.locator("html")).toHaveCSS("color-scheme", "dark");
   expect(writes).toEqual([]);
+});
+test("[SH-022 AC-1] повтор после частичного сохранения обновляет только профиль", async ({ page }) => {
+  const writes = await setup(page, true);
+  await page.goto("/consent");
+  await page.getByRole("checkbox").first().check();
+  await page.getByRole("checkbox").last().check();
+  await page.getByRole("button", { name: "Начать" }).click();
+  await page.getByLabel("Валюта").selectOption("USD");
+  await page.route("**/api/v1/me", (route) => route.fulfill({ status: 422, json: { code: "validation_failed" } }), {
+    times: 1,
+  });
+  await page.getByRole("button", { name: "Дальше" }).click();
+  await expect(page.getByText(/Кабинет сохранён/)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Пропустить" })).toHaveCount(0);
+  await page.getByRole("button", { name: "Дальше" }).click();
+  await expect(page).toHaveURL(/\/today$/);
+  expect(writes).toEqual([expect.objectContaining({ defaultCurrency: "USD" }), { timezone: "Europe/Samara" }]);
+});
+test("[SH-022 AC-6] после обрыва сети можно отменить переход и сохранить правки", async ({ page }) => {
+  await setup(page);
+  await page.clock.install();
+  await page.goto(profile);
+  const name = page.getByLabel("Имя");
+  await name.fill("Елена");
+  let attempts = 0;
+  await page.route("**/api/v1/me", (route) => (++attempts <= 6 ? route.abort() : route.fallback()));
+  await save(page).click();
+  await expect
+    .poll(
+      async () => {
+        await page.clock.fastForward(17000);
+        return attempts;
+      },
+      { timeout: 8000, intervals: [100] },
+    )
+    .toBe(6);
+  await expect(page.getByRole("button", { name: "Повторить" })).toBeVisible();
+  await page.getByRole("link", { name: "Кабинет" }).click();
+  await page.getByRole("button", { name: "Продолжить редактирование" }).click();
+  await expect(name).toHaveValue("Елена");
+  await page.getByRole("button", { name: "Повторить" }).click();
+  await expect(page.getByText("Сохранено")).toBeVisible();
+  await page.getByRole("link", { name: "Кабинет" }).click();
+  await expect(page).toHaveURL(/\/workspace$/);
 });

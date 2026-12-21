@@ -8,6 +8,7 @@ export type Profile = {
   providerUserId: string;
   displayName: string;
   email: string | null;
+  avatarUrl?: string | null;
   emailVerified: boolean;
 };
 export interface Provider {

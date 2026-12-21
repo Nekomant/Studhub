@@ -17,6 +17,7 @@ const primary =
 const link = "text-plum-ink underline underline-offset-2";
 const onboardingPath = "/onboarding/settings";
 const key = "studhub.return";
+let signingOut = false;
 function destination() {
   const path = sessionStorage.getItem(key);
   if (path?.startsWith("/") && !/^\/[\\/]/.test(path) && new URL(path, location.origin).origin === location.origin)
@@ -83,6 +84,7 @@ export function Logout({ disabled = false, allowAll = false }: { disabled?: bool
       if (!result.response.ok) throw Error();
       sessionStorage.removeItem(key);
       cache.clear();
+      signingOut = true;
       account.clear();
       location.replace("/login");
     } catch {
@@ -285,7 +287,7 @@ export function Access({ children }: { children: ReactNode }) {
   const required = session.state === "active" && session.profile.consentsRequired.length > 0;
   useEffect(() => {
     if ((guest && !login) || (required && !consent)) {
-      if (!login && !consent && !onboarding)
+      if (!signingOut && !login && !consent && !onboarding)
         sessionStorage.setItem(key, location.pathname + location.search + location.hash);
       location.replace(guest ? "/login" : "/consent");
     } else if (session.state === "active" && !required && !onboarding) {
