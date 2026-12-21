@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
+import { emptyStudents } from "./support/empty-students.ts";
 import { moreScreens, tabScreens } from "./support/screens.ts";
-import { emptyStudents, signedIn } from "./support/session.ts";
+import { signedIn } from "./support/session.ts";
 
 // ТД §9: нет внешних CDN, шрифты раздаём сами. Тест собирает все запросы страницы на всех экранах.
 test("[SH-008 AC-3] приложение не обращается к внешним доменам", async ({ page, baseURL }) => {

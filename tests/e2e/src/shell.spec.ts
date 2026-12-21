@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
+import { emptyStudents } from "./support/empty-students.ts";
 import { moreScreens, navigationName, tabScreens } from "./support/screens.ts";
-import { emptyStudents, signedIn } from "./support/session.ts";
+import { signedIn } from "./support/session.ts";
 
 const phone = { width: 375, height: 812 };
 const desktop = { width: 1280, height: 800 };

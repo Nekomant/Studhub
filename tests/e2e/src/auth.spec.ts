@@ -1,5 +1,5 @@
 import { expect, type Page, test } from "@playwright/test";
-import { emptyStudents } from "./support/session.ts";
+import { emptyStudents } from "./support/empty-students.ts";
 
 const terms = { kind: "terms", version: "2", url: "/legal/terms" };
 const processing = { kind: "pd_processing", version: "1", url: "/legal/pd-processing" };
