@@ -90,6 +90,7 @@ function fixture(provider: Provider, mode = "ok", test = false) {
         user: {
           user_id: mode === "wrongUser" ? String(Number(id) + 1) : id,
           first_name: "Имя",
+          avatar: mode === "avatar" ? "https://sun9-10.userapi.com/test.jpg" : undefined,
           last_name: "Фамилия",
           email: mode === "noEmail" ? undefined : email,
           email_verified: mode === "verified" || mode === "noEmail" ? true : mode === "unverified" ? false : undefined,
@@ -120,6 +121,7 @@ function fixture(provider: Provider, mode = "ok", test = false) {
       id,
       client_id: "client",
       display_name: "Имя",
+      default_avatar_id: mode === "avatar" ? "123/demo" : undefined,
       default_email: email,
       email_verified: mode === "verified",
     });
@@ -127,6 +129,20 @@ function fixture(provider: Provider, mode = "ok", test = false) {
   const server = (cookieSecret = "private-vk-cookie-secret-for-test-only") =>
     createApp({
       logger,
+      avatarRequest: async (url) => {
+        const expected =
+          provider === "vk"
+            ? "https://sun9-10.userapi.com/test.jpg"
+            : "https://avatars.yandex.net/get-yapic/123/demo/islands-200";
+        if (String(url) !== expected) throw Error();
+        return new Response(
+          Buffer.from(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+            "base64",
+          ),
+          { headers: { "content-type": "image/png" } },
+        );
+      },
       accounts,
       clock,
       testClock: test ? clock : undefined,
@@ -162,6 +178,22 @@ function fixture(provider: Provider, mode = "ok", test = false) {
 describe.each(["yandex", "vk"] as const)("%s", (provider) => {
   const path = `/api/v1/auth/${provider}/`;
   const setup = (mode?: string, test?: boolean) => fixture(provider, mode, test);
+  it("[SH-022 AC-2] OAuth передаёт аватар только владельцу через локальный маршрут", async () => {
+    const f = setup("avatar");
+    const headers = { cookie: cookies(await f.callback(await f.start())) };
+    const endpoint = "/api/v1/me/avatar";
+    const me = await f.app.request("/api/v1/me", { headers });
+    expect(await me.json()).toMatchObject({ avatarUrl: endpoint });
+    const image = await f.app.request(endpoint, { headers });
+    expect(image.status).toBe(200);
+    expect(image.headers.get("cache-control")).toContain("no-store");
+    expect(image.headers.get("content-type")).toBe("image/png");
+    expect(image.headers.get("content-security-policy")).toContain("default-src 'self'");
+    expect((await f.app.request(endpoint)).status).toBe(401);
+    const other = setup();
+    const cookie = cookies(await other.callback(await other.start()));
+    expect((await f.app.request(endpoint, { headers: { cookie } })).status).toBe(404);
+  });
   const title = (label: string, description: string) => `${provider === "vk" ? "[SH-018 AC-1]" : label} ${description}`;
   it(
     title("[SH-017 AC-1]", "S256, случайный state, подписанная временная cookie и адрес из конфигурации"),

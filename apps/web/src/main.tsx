@@ -4,10 +4,12 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { registerServiceWorker } from "./pwa.ts";
 import { router } from "./router.tsx";
+import { startTheme } from "./screens/theme.tsx";
 import "./styles.css";
 import { account } from "./api.ts";
 import { Access } from "./screens/access.tsx";
 
+startTheme();
 void account.refresh();
 
 const queryClient = new QueryClient();

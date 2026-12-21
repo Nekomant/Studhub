@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { avatarSource } from "./avatar.ts";
 import { type Provider, ProviderUnavailable } from "./index.ts";
 
 export type VkConfig = {
@@ -18,6 +19,7 @@ const tokenSchema = z.object({
 const profileSchema = z.object({
   user: z.object({
     user_id: userId,
+    avatar: z.string().nullish(),
     first_name: z.string().nullish(),
     last_name: z.string().nullish(),
     email: z.email().or(z.literal("")).nullish(),
@@ -84,6 +86,7 @@ export function vk(config: VkConfig): Provider {
       return {
         provider: "vk",
         providerUserId: user.user_id,
+        avatarUrl: avatarSource(user.avatar, "vk"),
         displayName: [user.first_name?.trim(), user.last_name?.trim()].filter(Boolean).join(" ") || "Преподаватель",
         email: user.email || null,
         // Наличие email в профиле VK ID само по себе не подтверждает адрес.

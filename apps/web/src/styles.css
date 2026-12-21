@@ -8,3 +8,10 @@
     font: var(--type-body);
   }
 }
+
+@layer components {
+  .settings-form input,
+  .settings-form select {
+    @apply mt-1 block min-h-11 w-full rounded-md border border-line-strong bg-surface px-3 py-2 focus:outline-plum aria-invalid:border-danger;
+  }
+}

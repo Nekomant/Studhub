@@ -12,6 +12,7 @@ type LoginProfile = {
   providerUserId: string;
   displayName: string;
   email: string | null;
+  avatarUrl?: string | null;
   emailVerified: boolean;
 };
 type DocumentVersions = { pd_processing: string; terms: string };
@@ -160,6 +161,11 @@ export function createAccountsRepository(databaseUrl: string, logger: Logger, co
     async login(profile: LoginProfile, session: NewSession, versions: DocumentVersions = current) {
       return db.transaction(async (tx) => {
         const userId = await resolveUser(tx, profile, session.createdAt);
+        if (profile.avatarUrl !== undefined)
+          await tx
+            .update(users)
+            .set({ avatarUrl: profile.avatarUrl, updatedAt: session.createdAt })
+            .where(eq(users.id, userId));
         await tx
           .insert(sessions)
           .values({ ...session, userId, lastSeenAt: session.createdAt, updatedAt: session.createdAt });
