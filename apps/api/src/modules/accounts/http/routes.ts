@@ -1,14 +1,28 @@
 import { createRoute, OpenAPIHono, z } from "@hono/zod-openapi";
 import type { Clock } from "../../../platform/clock/index.ts";
-import { problemSchema } from "../../../platform/errors/problem.ts";
+import { ProblemError, problemSchema } from "../../../platform/errors/problem.ts";
 import { clearSessionCookie, requireSession, unauthenticated } from "../../../platform/sessions/index.ts";
 import type { AccountsRepository } from "../db/repository.ts";
+import { clientAddress } from "./address.ts";
 
+const documentSchema = z.object({ kind: z.enum(["pd_processing", "terms"]), version: z.string().min(1) });
+const timezone = z
+  .string()
+  .min(1)
+  .refine((value) => {
+    try {
+      new Intl.DateTimeFormat("en", { timeZone: value });
+      return true;
+    } catch {
+      return false;
+    }
+  }, "Неизвестный часовой пояс");
 const profileSchema = z.object({
   id: z.uuid(),
   displayName: z.string(),
   avatarUrl: z.string().nullable(),
   timezone: z.string(),
+  consentsRequired: z.array(documentSchema.extend({ url: z.string() })),
   workspaces: z.array(z.object({ id: z.uuid(), name: z.string(), role: z.string() })),
 });
 
@@ -45,6 +59,61 @@ export function accountRoutes(deps: {
     if (!profile) throw unauthenticated();
     return c.json(profile, 200);
   });
+
+  const accept = createRoute({
+    method: "post",
+    path: "/me/consents",
+    security,
+    middleware: [requireSession(deps)] as const,
+    request: {
+      body: {
+        required: true,
+        content: {
+          "application/json": {
+            schema: z.object({
+              consents: z.array(documentSchema).max(2),
+              timezone,
+            }),
+          },
+        },
+      },
+    },
+    responses: {
+      200: {
+        description: "Кабинет владельца",
+        content: { "application/json": { schema: z.object({ workspaceId: z.uuid() }) } },
+      },
+      400: { description: "Неверный формат запроса", content: problem },
+      401: unauthorized,
+      403: { description: "Недопустимый Origin", content: problem },
+      422: {
+        description: "Не хватает согласий (consent_incomplete) или версия устарела (consent_version_outdated)",
+        content: problem,
+      },
+    },
+  });
+  app.openapi(
+    accept,
+    async (c) => {
+      const result = await c.var.accounts.acceptConsents(c.var.session, {
+        ...c.req.valid("json"),
+        acceptedAt: deps.clock.now(),
+        ip: clientAddress(c, !!deps.publicHttps),
+        userAgent: c.req.header("User-Agent") ?? null,
+      });
+      if (typeof result === "string")
+        throw new ProblemError({
+          status: 422,
+          code: result,
+          title: result === "consent_incomplete" ? "Нужны все обязательные согласия" : "Версия документа устарела",
+        });
+      return c.json(result, 200);
+    },
+    (result) => {
+      if (!result.success)
+        throw new ProblemError({ status: 400, code: "validation_failed", title: "Некорректные данные согласия" });
+    },
+  );
 
   for (const [path, action] of [
     ["/auth/logout", "logout"],

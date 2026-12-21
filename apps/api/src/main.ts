@@ -36,7 +36,7 @@ if (config && (!Number.isInteger(port) || port < 1 || port > 65535)) {
 if (config) {
   const logger = createLogger({ level: config.NODE_ENV === "production" ? "info" : "debug" });
   const health = createHealthRepository(config.DATABASE_URL, logger);
-  const accounts = createAccountsRepository(config.DATABASE_URL, logger);
+  const accounts = createAccountsRepository(config.DATABASE_URL, logger, config);
   // В тестовом режиме часы управляются командой POST /__test/clock, иначе приложение берёт системные.
   const testClock = config.APP_MODE === "test" ? createControllableClock() : undefined;
   const jobs = createJobs({ databaseUrl: config.DATABASE_URL, logger });

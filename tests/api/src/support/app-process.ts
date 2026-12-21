@@ -99,12 +99,18 @@ function watchReady(child: ChildProcess, port: number): Promise<void> {
   });
 }
 
-async function startOnce(options: { databaseUrl: string; testMode: boolean }): Promise<AppProcess> {
+type ProcessOptions = { databaseUrl: string; testMode: boolean; terms?: { version: string; url: string } | undefined };
+
+async function startOnce(options: ProcessOptions): Promise<AppProcess> {
   const port = await freePort();
   const baseUrl = `http://127.0.0.1:${port}`;
   const child = spawn(process.execPath, ["src/main.ts"], {
     cwd: apiRoot,
-    env: appEnv(options.databaseUrl, { PORT: String(port), APP_MODE: options.testMode ? "test" : "" }),
+    env: appEnv(options.databaseUrl, {
+      ...(options.terms ? { TERMS_VERSION: options.terms.version, TERMS_URL: options.terms.url } : {}),
+      PORT: String(port),
+      APP_MODE: options.testMode ? "test" : "",
+    }),
     stdio: ["ignore", "pipe", "pipe"],
   });
   const tail = collectTail(child);
@@ -140,7 +146,7 @@ async function startOnce(options: { databaseUrl: string; testMode: boolean }): P
 }
 
 // Повторяет запуск с новым портом, если процесс упал при запуске: порт между freePort() и listen() мог занять другой.
-export async function startAppProcess(options: { databaseUrl: string; testMode: boolean }): Promise<AppProcess> {
+export async function startAppProcess(options: ProcessOptions): Promise<AppProcess> {
   for (let attempt = 1; ; attempt++) {
     try {
       return await startOnce(options);

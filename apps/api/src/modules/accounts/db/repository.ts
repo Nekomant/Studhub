@@ -1,6 +1,7 @@
 import { and, eq, gt, or, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
 import pg from "pg";
+import type { Config } from "../../../platform/config/index.ts";
 import type { Logger } from "../../../platform/logger/index.ts";
 import { consents, identities, productEvents, sessions, users, workspaceMembers, workspaces } from "./schema.ts";
 
@@ -16,7 +17,21 @@ type LoginProfile = {
 type DocumentVersions = { pd_processing: string; terms: string };
 type NewSession = { id: string; kind: SessionKind; createdAt: Date; expiresAt: Date };
 
-export function createAccountsRepository(databaseUrl: string, logger: Logger) {
+type DocumentConfig = Pick<Config, "PD_PROCESSING_VERSION" | "PD_PROCESSING_URL" | "TERMS_VERSION" | "TERMS_URL">;
+type ConsentInput = {
+  consents: { kind: keyof DocumentVersions; version: string }[];
+  timezone: string;
+  acceptedAt: Date;
+  ip: string | null;
+  userAgent: string | null;
+};
+
+export function createAccountsRepository(databaseUrl: string, logger: Logger, config: DocumentConfig = {}) {
+  const current = { pd_processing: config.PD_PROCESSING_VERSION ?? "1", terms: config.TERMS_VERSION ?? "1" };
+  const urls = {
+    pd_processing: config.PD_PROCESSING_URL ?? "/legal/pd-processing",
+    terms: config.TERMS_URL ?? "/legal/terms",
+  };
   const pool = new pg.Pool({ connectionString: databaseUrl, connectionTimeoutMillis: 2000 });
   pool.on("error", () => logger.warn("Ошибка соединения с БД пользователей"));
   const db = drizzle(pool);
@@ -67,34 +82,93 @@ export function createAccountsRepository(databaseUrl: string, logger: Logger) {
     return and(eq(sessions.id, id), eq(sessions.kind, kind), gt(sessions.expiresAt, now));
   }
 
+  async function required(connection: Transaction | typeof db, userId: string, versions = current) {
+    const kinds = ["pd_processing", "terms"] as const;
+    const accepted = await connection
+      .selectDistinct({ kind: consents.kind })
+      .from(consents)
+      .where(
+        and(
+          eq(consents.userId, userId),
+          or(...kinds.map((kind) => and(eq(consents.kind, kind), eq(consents.documentVersion, versions[kind])))),
+        ),
+      );
+    return kinds
+      .filter((kind) => !accepted.some((row) => row.kind === kind))
+      .map((kind) => ({ kind, version: versions[kind], url: urls[kind] }));
+  }
+
+  async function ownerWorkspace(tx: Transaction, userId: string) {
+    const [owner] = await tx
+      .select({ workspaceId: workspaceMembers.workspaceId })
+      .from(workspaceMembers)
+      .where(and(eq(workspaceMembers.userId, userId), eq(workspaceMembers.role, "owner")));
+    return owner;
+  }
+
   return {
+    async workspaceAccess(ctx: SessionContext, workspaceId: string) {
+      if ((await required(db, ctx.userId)).length) return "consent_required" as const;
+      const [member] = await db
+        .select({ role: workspaceMembers.role })
+        .from(workspaceMembers)
+        .where(and(eq(workspaceMembers.userId, ctx.userId), eq(workspaceMembers.workspaceId, workspaceId)));
+      if (!member) return "not_found" as const;
+      return { userId: ctx.userId, workspaceId, role: member.role };
+    },
+    async acceptConsents({ userId }: SessionContext, input: ConsentInput) {
+      const { acceptedAt, timezone, ip, userAgent } = input;
+      return db.transaction(async (tx) => {
+        // Второй запрос дождётся завершения первого и увидит уже записанные согласия.
+        await tx.select({ id: users.id }).from(users).where(eq(users.id, userId)).for("update");
+        const missing = await required(tx, userId);
+        if (input.consents.some((doc) => current[doc.kind] !== doc.version)) return "consent_version_outdated" as const;
+        if (!input.consents.length || missing.some((doc) => !input.consents.some((item) => item.kind === doc.kind)))
+          return "consent_incomplete" as const;
+        if (missing.length)
+          await tx.insert(consents).values(
+            missing.map(({ kind, version }) => ({
+              userId,
+              kind,
+              documentVersion: version,
+              acceptedAt,
+              ip,
+              userAgent,
+            })),
+          );
+        const owner = await ownerWorkspace(tx, userId);
+        if (owner) return owner;
+        const [workspace] = await tx
+          .insert(workspaces)
+          .values({
+            name: "Мой кабинет",
+            plan: "beta",
+            defaultCurrency: "RUB",
+            defaultTimezone: timezone,
+            createdAt: acceptedAt,
+            updatedAt: acceptedAt,
+          })
+          .returning({ workspaceId: workspaces.id });
+        if (!workspace) throw new Error("Не удалось создать кабинет");
+        await tx
+          .insert(workspaceMembers)
+          .values({ ...workspace, userId, role: "owner", createdAt: acceptedAt, updatedAt: acceptedAt });
+        return workspace;
+      });
+    },
     close: () => pool.end(),
-    async login(profile: LoginProfile, session: NewSession, versions: DocumentVersions) {
+    async login(profile: LoginProfile, session: NewSession, versions: DocumentVersions = current) {
       return db.transaction(async (tx) => {
         const userId = await resolveUser(tx, profile, session.createdAt);
         await tx
           .insert(sessions)
           .values({ ...session, userId, lastSeenAt: session.createdAt, updatedAt: session.createdAt });
-        const accepted = await tx
-          .selectDistinct({ kind: consents.kind })
-          .from(consents)
-          .where(
-            and(
-              eq(consents.userId, userId),
-              or(
-                and(eq(consents.kind, "pd_processing"), eq(consents.documentVersion, versions.pd_processing)),
-                and(eq(consents.kind, "terms"), eq(consents.documentVersion, versions.terms)),
-              ),
-            ),
-          );
-        const [owner] = await tx
-          .select({ workspaceId: workspaceMembers.workspaceId })
-          .from(workspaceMembers)
-          .where(and(eq(workspaceMembers.userId, userId), eq(workspaceMembers.role, "owner")));
+        const missing = await required(tx, userId, versions);
+        const owner = await ownerWorkspace(tx, userId);
         await tx
           .insert(productEvents)
           .values({ userId, workspaceId: owner?.workspaceId ?? null, name: "login", occurredAt: session.createdAt });
-        return { userId, needsConsent: accepted.length !== 2 };
+        return { userId, needsConsent: missing.length > 0 };
       });
     },
     async insertSession(userId: string, session: NewSession) {
@@ -163,7 +237,7 @@ export function createAccountsRepository(databaseUrl: string, logger: Logger) {
         .innerJoin(workspaces, eq(workspaceMembers.workspaceId, workspaces.id))
         .where(eq(workspaceMembers.userId, ctx.userId))
         .orderBy(workspaces.id);
-      return { ...profile, workspaces: memberships };
+      return { ...profile, workspaces: memberships, consentsRequired: await required(db, ctx.userId) };
     },
     async logout(ctx: SessionContext) {
       await db.delete(sessions).where(and(eq(sessions.id, ctx.sessionId), eq(sessions.userId, ctx.userId)));
