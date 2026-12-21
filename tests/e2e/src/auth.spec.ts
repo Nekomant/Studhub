@@ -215,21 +215,29 @@ test("[SH-022 AC-4] выход из одной и из обеих сессий O
     await expect(page).toHaveURL(/\/(today|consent)$/);
     if (page.url().endsWith("/consent")) {
       await accept(page);
-      await continueToApp(page);
+      await expect(page).toHaveURL(/\/onboarding\/settings$/);
+      await page.goto("/today");
     }
     await expect(page).toHaveURL(/\/today$/);
     await other.goto("/");
     await login(other).click();
     await expect(other).toHaveURL(/\/today$/);
     await page.goto("/more/settings/data");
-    await page.getByRole("button", { name: "Выйти", exact: true }).click();
+    const heading = page.getByRole("heading", { name: "Данные и аккаунт" });
+    const section = page.locator("section").filter({ has: heading });
+    const exit = section.getByRole("button", { name: "Выйти", exact: true });
+    const exitAll = section.getByRole("button", { name: "Выйти на всех устройствах" });
+    await expect(exit).toBeVisible();
+    await expect(exitAll).toBeVisible();
+    await exit.click();
     await expect(login(page)).toBeVisible();
     await other.reload();
     await expect(other.getByText(/Тестовый преподаватель/)).toBeVisible();
     await login(page).click();
     await expect(page).toHaveURL(/\/today$/);
     await page.goto("/more/settings/data");
-    await page.getByRole("button", { name: "Выйти на всех устройствах" }).click();
+    await expect(exitAll).toBeVisible();
+    await exitAll.click();
     await page.getByRole("dialog").getByRole("button", { name: "Выйти", exact: true }).click();
     await expect(login(page)).toBeVisible();
     await other.reload();
