@@ -138,7 +138,8 @@ function Page({ wid, timezone }: { wid: string; timezone: string }) {
   });
   function saved(student: Student) {
     cache.setQueryData(["student", student.id], student);
-    void list.refetch();
+    // refetch присоединяется к первому GET без данных, даже если тот начался до PATCH.
+    void cache.cancelQueries({ queryKey: ["active"] }).then(() => list.refetch());
     void navigate({ to: "/students/$id/overview", params: { id: student.id }, replace: true });
   }
   const rows = list.data;

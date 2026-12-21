@@ -1,4 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
+import { useBlocker } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
 import { account, api } from "../../api.ts";
 import { UnsavedChanges, type Workspace } from "../settings-form.tsx";
@@ -65,6 +66,9 @@ export function StudentForm(props: Props) {
   const [busy, setBusy] = useState(false);
   const [retry, setRetry] = useState(false);
   const [review, setReview] = useState<Review>();
+  // Уже отправленную запись отменить нельзя. Дожидаемся результата и сверки.
+  const pending = busy || review === "loading";
+  useBlocker({ shouldBlockFn: () => true, disabled: !pending });
   const [confirmed, confirm] = useState(false);
   const [done, finish] = useState<Student>();
   const [touched, touch] = useState(false);
@@ -245,7 +249,7 @@ export function StudentForm(props: Props) {
     <section className="min-w-0 rounded-xl border border-line bg-surface p-5">
       <h2 className="title-m mb-4">{student ? "Изменить профиль" : "Новый ученик"}</h2>
       {student?.status === "archived" && <p>В архиве</p>}
-      {dirty && !done && <UnsavedChanges />}
+      {dirty && !done && !pending && <UnsavedChanges />}
       {error("general")}
       <form
         ref={form}
