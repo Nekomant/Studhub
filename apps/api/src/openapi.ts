@@ -1,4 +1,5 @@
 import { createApp } from "./app.ts";
+import { adminRoutes } from "./modules/admin/index.ts";
 import { createLogger } from "./platform/logger/index.ts";
 
 export type OpenApiDocument = { openapi: string; paths: Record<string, unknown>; [key: string]: unknown };
@@ -15,5 +16,13 @@ export function buildOpenApiDocument(): OpenApiDocument {
     info: { title: "Studhub API", version: "0.1.0" },
   });
   // JSON-копия: документ совпадает с тем, что попадает в файл, и не содержит классов.
+  return JSON.parse(JSON.stringify(document)) as OpenApiDocument;
+}
+
+export function buildAdminOpenApiDocument(): OpenApiDocument {
+  const document = adminRoutes().getOpenAPI31Document({
+    openapi: "3.1.0",
+    info: { title: "Studhub Admin API", version: "0.1.0" },
+  });
   return JSON.parse(JSON.stringify(document)) as OpenApiDocument;
 }

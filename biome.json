@@ -13,6 +13,8 @@
       "!tools/boundary-fixtures",
       "!.claude",
       "!apps/api/openapi.json",
+      "!apps/api/admin-openapi.json",
+      "!packages/client-core/src/api/admin-schema.ts",
       "!packages/client-core/src/api/schema.ts"
     ]
   },

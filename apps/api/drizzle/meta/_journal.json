@@ -36,6 +36,13 @@
       "when": 1797510204519,
       "tag": "0004_test_auth_provider",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1797827060843,
+      "tag": "0005_platform_staff",
+      "breakpoints": true
     }
   ]
 }
