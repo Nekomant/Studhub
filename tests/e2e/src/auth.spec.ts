@@ -53,7 +53,7 @@ async function continueToApp(page: Page) {
   await expect(page).toHaveURL(/\/onboarding\/settings$/);
   await expect(page.getByRole("heading", { name: "Настройки" })).toBeVisible();
   await expect(page.getByRole("navigation")).toHaveCount(0);
-  await page.getByRole("button", { name: "Продолжить" }).click();
+  await page.getByRole("button", { name: "Пропустить" }).click();
 }
 
 test("[SH-021 AC-1] вход возвращает к ученикам с параметрами и фрагментом", async ({ page }) => {
@@ -203,4 +203,38 @@ test("[SH-021 AC-4] при consent_incomplete клиент запрашивае�
   await accept(page);
   await expect(page).toHaveURL(/\/today$/);
   expect(attempts).toBe(2);
+});
+
+// Оба сценария OAuth используют одного пользователя и выполняются по очереди.
+test.describe.configure({ mode: "default" });
+test("[SH-022 AC-4] выход из одной и из обеих сессий OAuth", async ({ page, browser }) => {
+  const other = await browser.newPage();
+  try {
+    await page.goto("/");
+    await login(page).click();
+    await expect(page).toHaveURL(/\/(today|consent)$/);
+    if (page.url().endsWith("/consent")) {
+      await accept(page);
+      await continueToApp(page);
+    }
+    await expect(page).toHaveURL(/\/today$/);
+    await other.goto("/");
+    await login(other).click();
+    await expect(other).toHaveURL(/\/today$/);
+    await page.goto("/more/settings/data");
+    await page.getByRole("button", { name: "Выйти", exact: true }).click();
+    await expect(login(page)).toBeVisible();
+    await other.reload();
+    await expect(other.getByText(/Тестовый преподаватель/)).toBeVisible();
+    await login(page).click();
+    await expect(page).toHaveURL(/\/today$/);
+    await page.goto("/more/settings/data");
+    await page.getByRole("button", { name: "Выйти на всех устройствах" }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Выйти", exact: true }).click();
+    await expect(login(page)).toBeVisible();
+    await other.reload();
+    await expect(login(other)).toBeVisible();
+  } finally {
+    await other.close();
+  }
 });
