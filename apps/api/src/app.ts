@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { OpenAPIHono, type z } from "@hono/zod-openapi";
 import { HTTPException } from "hono/http-exception";
 import { type AccountsRepository, accountRoutes, oauthRoutes } from "./modules/accounts/index.ts";
@@ -73,7 +74,7 @@ export function createApp(deps: AppDeps): OpenAPIHono {
     if (error instanceof HTTPException && error.status === 400) {
       return problemResponse(c, { status: 400, code: "invalid_request", title: "Некорректный запрос" });
     }
-    deps.logger.error({ err: error }, "необработанная ошибка");
+    deps.logger.error({ err: error, code: "internal_error", requestId: randomUUID() }, "необработанная ошибка");
     return problemResponse(c, { status: 500, code: "internal_error", title: "Внутренняя ошибка сервера" });
   });
 
