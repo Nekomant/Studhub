@@ -6,6 +6,7 @@ import { NotFound } from "./screens/not-found.tsx";
 import { ServerStatus } from "./screens/server-status.tsx";
 import { More, Settings } from "./screens/settings.tsx";
 import { Stub } from "./screens/stub.tsx";
+import { Students } from "./screens/students/index.tsx";
 import { AppShell } from "./shell/app-shell.tsx";
 
 // Маршруты строятся из карты в client-core (ТД §3, §8): адреса и подписи живут там, здесь только отрисовка.
@@ -30,21 +31,23 @@ function Today() {
   );
 }
 
-const screenRoutes = appRoutes.map((entry) =>
-  createRoute({
-    getParentRoute: () => rootRoute,
-    path: entry.path,
-    // Статус сервера на стартовом экране проверяет связь SPA с API; настоящий экран «Сегодня» его заменит.
-    component: () =>
-      entry.key === "more" ? (
-        <More />
-      ) : entry.key === "settings" ? (
-        <Settings section="profile" />
-      ) : (
-        <Stub title={entry.label}>{entry.path === startPath ? <Today /> : null}</Stub>
-      ),
-  }),
-);
+const screenRoutes = appRoutes
+  .filter((entry) => entry.key !== "students")
+  .map((entry) =>
+    createRoute({
+      getParentRoute: () => rootRoute,
+      path: entry.path,
+      // Статус сервера на стартовом экране проверяет связь SPA с API; настоящий экран «Сегодня» его заменит.
+      component: () =>
+        entry.key === "more" ? (
+          <More />
+        ) : entry.key === "settings" ? (
+          <Settings section="profile" />
+        ) : (
+          <Stub title={entry.label}>{entry.path === startPath ? <Today /> : null}</Stub>
+        ),
+    }),
+  );
 
 const sections = (["workspace", "data"] as const).map((section) =>
   createRoute({
@@ -53,4 +56,11 @@ const sections = (["workspace", "data"] as const).map((section) =>
     component: () => <Settings section={section} />,
   }),
 );
-export const router = createRouter({ routeTree: rootRoute.addChildren([indexRoute, ...screenRoutes, ...sections]) });
+const students = createRoute({ getParentRoute: () => rootRoute, path: "/students", component: Students });
+const studentPages = ["new", "$id/overview", "$id/edit"].map((path) =>
+  createRoute({ getParentRoute: () => students, path }),
+);
+
+export const router = createRouter({
+  routeTree: rootRoute.addChildren([indexRoute, students.addChildren(studentPages), ...screenRoutes, ...sections]),
+});

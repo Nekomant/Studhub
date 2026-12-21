@@ -18,6 +18,7 @@ const link = "text-plum-ink underline underline-offset-2";
 const onboardingPath = "/onboarding/settings";
 const key = "studhub.return";
 let signingOut = false;
+const sessionEvents = typeof BroadcastChannel === "undefined" ? null : new BroadcastChannel("studhub.session");
 function destination() {
   const path = sessionStorage.getItem(key);
   if (path?.startsWith("/") && !/^\/[\\/]/.test(path) && new URL(path, location.origin).origin === location.origin)
@@ -84,6 +85,7 @@ export function Logout({ disabled = false, allowAll = false }: { disabled?: bool
       if (!result.response.ok) throw Error();
       sessionStorage.removeItem(key);
       cache.clear();
+      sessionEvents?.postMessage("logout");
       signingOut = true;
       account.clear();
       location.replace("/login");
@@ -261,11 +263,22 @@ export function Access({ children }: { children: ReactNode }) {
   const session = useSyncExternalStore(account.session.listen, account.session.get);
   const online = useSyncExternalStore(watchNetwork, () => navigator.onLine);
   useEffect(() => {
+    function onLogout(event: MessageEvent) {
+      if (event.data === "logout" && account.session.get().state === "active") {
+        signingOut = true;
+        sessionStorage.removeItem(key);
+        account.clear();
+      }
+    }
+    sessionEvents?.addEventListener("message", onLogout);
     function restore(event: PageTransitionEvent) {
       if (event.persisted) void account.refresh();
     }
     window.addEventListener("pageshow", restore);
-    return () => window.removeEventListener("pageshow", restore);
+    return () => {
+      window.removeEventListener("pageshow", restore);
+      sessionEvents?.removeEventListener("message", onLogout);
+    };
   }, []);
   const login = location.pathname === "/login";
   const consent = location.pathname === "/consent";
