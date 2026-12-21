@@ -6,6 +6,7 @@
     ".": "./src/index.ts"
   },
   "dependencies": {
+    "nanostores": "^1.5.5",
     "openapi-fetch": "^0.17.0"
   },
   "devDependencies": {

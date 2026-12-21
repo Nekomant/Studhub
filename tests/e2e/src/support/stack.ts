@@ -68,6 +68,7 @@ function apiEnv(databaseUrl: string, extra: Record<string, string>): NodeJS.Proc
   return {
     ...baseEnv(),
     NODE_ENV: "test",
+    APP_MODE: "test",
     DATABASE_URL: databaseUrl,
     // Значения S3 фиктивные: E2E этого этапа S3 не используют.
     S3_ENDPOINT: "http://127.0.0.1:1",

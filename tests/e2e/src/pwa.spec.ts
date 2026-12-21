@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { signedIn } from "./support/session.ts";
 
 test("[SH-008 AC-5] приложение отдаёт web manifest", async ({ page, request }) => {
   await page.goto("/today");
@@ -44,4 +45,8 @@ test("[SH-008 AC-5] приложение регистрирует service worker
     [],
   );
   for (const path of cached) expect(path).toMatch(/\.(js|css|html|woff2|svg|png|ico|webmanifest)$/);
+});
+
+test.beforeEach(async ({ page }) => {
+  await signedIn(page);
 });

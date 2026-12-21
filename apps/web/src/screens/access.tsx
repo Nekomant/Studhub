@@ -1,0 +1,229 @@
+import type { Profile } from "@studhub/client-core";
+import type { ReactNode } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
+import { account, api } from "../api.ts";
+
+const errors = new Map([
+  ["cancelled", "Вход отменён"],
+  ["failed", "Не удалось войти, попробуйте ещё раз"],
+  ["provider_unavailable", "Яндекс ID сейчас недоступен. Попробуйте войти через VK ID"],
+]);
+const button =
+  "min-h-12 w-full rounded-lg border border-line-strong px-4 py-3 font-medium disabled:opacity-50 enabled:cursor-pointer enabled:hover:bg-plum-soft";
+const primary =
+  "min-h-12 w-full rounded-lg bg-plum px-4 py-3 font-medium text-on-plum enabled:hover:bg-plum-hover disabled:opacity-50 enabled:cursor-pointer";
+const link = "text-plum-ink underline underline-offset-2";
+const key = "studhub.return";
+function destination() {
+  const path = sessionStorage.getItem(key);
+  if (path?.startsWith("/") && !/^\/[\\/]/.test(path) && new URL(path, location.origin).origin === location.origin)
+    return path;
+  return "/today";
+}
+function watchNetwork(update: () => void) {
+  window.addEventListener("online", update);
+  window.addEventListener("offline", update);
+  return () => {
+    window.removeEventListener("online", update);
+    window.removeEventListener("offline", update);
+  };
+}
+function Login({ online }: { online: boolean }) {
+  const message = errors.get(new URLSearchParams(location.search).get("error") ?? "");
+  function enter(provider: string) {
+    location.assign(`/api/v1/auth/${provider}/start?${new URLSearchParams({ returnTo: destination() })}`);
+  }
+  return (
+    <>
+      <h1 className="title-xl text-plum-ink">Studhub</h1>
+      <p className="text-ink-muted">Ученики, расписание и оплаты частного репетитора</p>
+      {message && (
+        <p role="alert" className="text-danger">
+          {message}
+        </p>
+      )}
+      {!online && <p role="alert">Нет сети. Для входа нужен интернет</p>}
+      <button type="button" className={primary} disabled={!online} onClick={() => enter("yandex")}>
+        Войти с Яндекс ID
+      </button>
+      <button type="button" className={button} disabled={!online} onClick={() => enter("vk")}>
+        Войти через VK ID
+      </button>
+      {import.meta.env.MODE === "test" && (
+        <button type="button" className={button} disabled={!online} onClick={() => enter("test")}>
+          Тестовый вход
+        </button>
+      )}
+      <p className="small text-ink-muted">
+        Продолжая, вы принимаете{" "}
+        <a className={link} href="https://studshub.ru/legal/terms">
+          Пользовательское соглашение
+        </a>{" "}
+        и{" "}
+        <a className={link} href="https://studshub.ru/legal/privacy">
+          Политику обработки ПДн
+        </a>
+      </p>
+    </>
+  );
+}
+
+export function Logout({ disabled = false }: { disabled?: boolean }) {
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+  async function end() {
+    setBusy(true);
+    try {
+      const result = await api.POST("/api/v1/auth/logout");
+      if (!result.response.ok) throw Error();
+      sessionStorage.removeItem(key);
+      location.replace("/login");
+    } catch {
+      setFailed(true);
+      setBusy(false);
+    }
+  }
+  return (
+    <div className="mt-4 max-w-sm">
+      <button type="button" className={button} disabled={busy || disabled} onClick={end}>
+        Выйти
+      </button>
+      {failed && <p role="alert">Не удалось выйти. Попробуйте ещё раз.</p>}
+    </div>
+  );
+}
+
+function Consent({ profile, online }: { profile: Profile; online: boolean }) {
+  const updated = profile.workspaces.length > 0;
+  const documents = profile.consentsRequired;
+  const [checked, setChecked] = useState<string[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+  async function save() {
+    setBusy(true);
+    setFailed(false);
+    try {
+      const result = await api.POST("/api/v1/me/consents", {
+        body: {
+          consents: documents.map(({ kind, version }) => ({ kind, version })),
+          timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+        },
+      });
+      if (result.data || result.error?.code === "consent_version_outdated") {
+        await account.refresh();
+        return;
+      }
+      setFailed(true);
+    } catch {
+      setFailed(true);
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <>
+      <h1 className="title-l">{updated ? "Мы обновили документы" : "Согласия"}</h1>
+      {documents.map(({ kind, url }) => (
+        <div key={kind} className="grid gap-1">
+          <label className="flex min-h-11 items-center gap-3">
+            <input
+              type="checkbox"
+              className="size-5 shrink-0 accent-plum"
+              disabled={busy}
+              checked={checked.includes(kind)}
+              onChange={(event) =>
+                setChecked(event.target.checked ? [...checked, kind] : checked.filter((item) => item !== kind))
+              }
+            />
+            {kind === "terms"
+              ? "Принимаю Пользовательское соглашение"
+              : "Даю согласие на обработку персональных данных"}
+          </label>
+          <div className="small ml-8 flex flex-wrap gap-3">
+            <a href={new URL(url, "https://studshub.ru").href} target="_blank" rel="noreferrer" className={link}>
+              Читать документ
+            </a>
+            {updated && (
+              <a
+                href={new URL(url, "https://studshub.ru").href.split("#")[0] + "#changes"}
+                target="_blank"
+                rel="noreferrer"
+                className={link}
+              >
+                Что изменилось
+              </a>
+            )}
+          </div>
+        </div>
+      ))}
+      {!online && <p role="alert">Нет сети. Для сохранения нужен интернет</p>}
+      {failed && (
+        <p role="alert" className="text-danger">
+          Не удалось сохранить согласия. Попробуйте ещё раз.
+        </p>
+      )}
+      <button
+        type="button"
+        className={primary}
+        disabled={busy || !online || checked.length !== documents.length}
+        onClick={save}
+      >
+        {busy ? "Сохраняем…" : "Начать"}
+      </button>
+      <Logout disabled={busy} />
+    </>
+  );
+}
+
+export function Access({ children }: { children: ReactNode }) {
+  const session = useSyncExternalStore(account.session.listen, account.session.get);
+  const online = useSyncExternalStore(watchNetwork, () => navigator.onLine);
+  useEffect(() => {
+    function restore(event: PageTransitionEvent) {
+      if (event.persisted) void account.refresh();
+    }
+    window.addEventListener("pageshow", restore);
+    return () => window.removeEventListener("pageshow", restore);
+  }, []);
+  const login = location.pathname === "/login";
+  const consent = location.pathname === "/consent";
+  const guest = session.state === "guest" || (!online && session.state === "unavailable");
+  const required = session.state === "active" && session.profile.consentsRequired.length > 0;
+  useEffect(() => {
+    if ((guest && !login) || (required && !consent)) {
+      if (!login && !consent) sessionStorage.setItem(key, location.pathname + location.search + location.hash);
+      location.replace(guest ? "/login" : "/consent");
+    } else if (session.state === "active" && !required) {
+      const next = destination();
+      sessionStorage.removeItem(key);
+      if (login || consent) location.replace(next);
+    }
+  }, [guest, login, required, consent, session]);
+  useEffect(() => {
+    if (!online && session.state === "unavailable") {
+      window.addEventListener("online", account.refresh);
+      return () => window.removeEventListener("online", account.refresh);
+    }
+  }, [online, session]);
+  if (session.state === "active" && !required && !login && !consent) return children;
+  return (
+    <main className="grid min-h-dvh place-items-center p-4">
+      <section className="grid w-full max-w-md gap-4 rounded-xl border border-line bg-surface p-6 md:p-8">
+        {guest && login ? (
+          <Login online={online} />
+        ) : session.state === "active" && required && consent ? (
+          <Consent profile={session.profile} online={online} />
+        ) : session.state === "unavailable" && online ? (
+          <>
+            <p role="alert">Не удалось проверить сессию</p>
+            <button type="button" className={button} onClick={account.refresh}>
+              Повторить
+            </button>
+          </>
+        ) : (
+          <p>Загрузка…</p>
+        )}
+      </section>
+    </main>
+  );
+}

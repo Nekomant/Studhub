@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { signedIn } from "./support/session.ts";
 
 test("[SH-008 AC-4] smoke: собранное приложение открывается, элементы находятся по ролям и текстам", async ({
   page,
@@ -22,4 +23,8 @@ test("[SH-008 AC-4] тест идёт против сборки, а не dev-с�
     .evaluateAll((nodes) => nodes.map((node) => node.getAttribute("src")));
   expect(scripts.length).toBeGreaterThan(0);
   for (const src of scripts) expect(src).toMatch(/^\/assets\/.+-[\w-]{6,}\.js$/);
+});
+
+test.beforeEach(async ({ page }) => {
+  await signedIn(page);
 });

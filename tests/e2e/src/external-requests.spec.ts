@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { moreScreens, tabScreens } from "./support/screens.ts";
+import { signedIn } from "./support/session.ts";
 
 // ТД §9: нет внешних CDN, шрифты раздаём сами. Тест собирает все запросы страницы на всех экранах.
 test("[SH-008 AC-3] приложение не обращается к внешним доменам", async ({ page, baseURL }) => {
@@ -24,4 +25,8 @@ test("[SH-008 AC-3] приложение не обращается к внешн
   expect(urls.some((url) => url.endsWith(".woff2"))).toBe(true);
   expect(urls.some((url) => url.endsWith(".js"))).toBe(true);
   expect(urls.some((url) => new URL(url).pathname === "/healthz")).toBe(true);
+});
+
+test.beforeEach(async ({ page }) => {
+  await signedIn(page);
 });

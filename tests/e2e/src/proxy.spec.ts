@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { signedIn } from "./support/session.ts";
 
 // Тест идёт против vite preview собранной SPA. Прокси /api в dev-сервере тот же, его проверяет dev.spec.ts.
 test("[SH-008 AC-1] запрос к /api/v1 доходит до API через прокси и получает ответ API, а не страницу SPA", async ({
@@ -22,4 +23,8 @@ test("[SH-008 AC-1] SPA запрашивает /healthz на своём адре
   await expect(page.getByRole("status")).toContainText("Сервер доступен");
 
   expect(origins).toEqual([new URL(page.url()).origin]);
+});
+
+test.beforeEach(async ({ page }) => {
+  await signedIn(page);
 });
