@@ -46,6 +46,13 @@ async function accept(page: Page) {
   await page.getByRole("checkbox", { name: /Пользовательское соглашение/ }).check();
   await start(page).click();
 }
+async function continueToApp(page: Page) {
+  await expect(page).toHaveURL(/\/onboarding\/settings$/);
+  await expect(page.getByRole("heading", { name: "Настройки" })).toBeVisible();
+  await expect(page.getByRole("navigation")).toHaveCount(0);
+  await page.getByRole("button", { name: "Продолжить" }).click();
+}
+
 test("[SH-021 AC-1] вход возвращает к ученикам с параметрами и фрагментом", async ({ page }) => {
   await profile(page, false, true);
   await page.goto("/students?group=2#list");
@@ -53,6 +60,7 @@ test("[SH-021 AC-1] вход возвращает к ученикам с пар�
   await expect(page.getByRole("navigation")).toHaveCount(0);
   await login(page).click();
   await accept(page);
+  await continueToApp(page);
   await expect(page).toHaveURL(/\/students\?group=2#list$/);
   await expect(page.getByRole("heading", { name: "Ученики" })).toBeVisible();
 });
@@ -86,12 +94,13 @@ test("[SH-021 AC-3] первый вход требует оба согласия
   await expect(start(page)).toBeDisabled();
   await boxes.first().check();
   await start(page).click();
+  await continueToApp(page);
   await expect(page).toHaveURL(/\/today$/);
   await expect(page.getByText(/Анна/)).toBeVisible();
 });
 test("[SH-021 AC-4] повторное согласие только с новой версией соглашения", async ({ page }) => {
   await profile(page, true);
-  await page.goto("/today");
+  await page.goto("/students");
   await expect(page.getByRole("heading", { name: "Мы обновили документы" })).toBeVisible();
   await expect(page.getByRole("link", { name: "Что изменилось" })).toHaveAttribute("href", /terms/);
   await expect(page.getByRole("checkbox")).toHaveCount(1);
@@ -112,6 +121,7 @@ test("[SH-021 AC-6] UC-01 и UC-02 через тестовый OAuth", async ({ 
   await login(page).click();
   await expect(page).toHaveURL(/\/consent$/);
   await accept(page);
+  await continueToApp(page);
   await expect(page).toHaveURL(/\/today$/);
   await expect(page.getByText(/Тестовый преподаватель/)).toBeVisible();
   await logout(page).click();

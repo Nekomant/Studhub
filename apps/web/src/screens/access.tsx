@@ -13,6 +13,7 @@ const button =
 const primary =
   "min-h-12 w-full rounded-lg bg-plum px-4 py-3 font-medium text-on-plum enabled:hover:bg-plum-hover disabled:opacity-50 enabled:cursor-pointer";
 const link = "text-plum-ink underline underline-offset-2";
+const onboardingPath = "/onboarding/settings";
 const key = "studhub.return";
 function destination() {
   const path = sessionStorage.getItem(key);
@@ -109,7 +110,12 @@ function Consent({ profile, online }: { profile: Profile; online: boolean }) {
           timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
         },
       });
-      if (result.data || result.error?.code === "consent_version_outdated") {
+      if (result.data) {
+        if (updated) sessionStorage.removeItem(key);
+        location.replace(updated ? "/today" : onboardingPath);
+        return;
+      }
+      if (result.error?.code === "consent_version_outdated") {
         await account.refresh();
         return;
       }
@@ -175,6 +181,23 @@ function Consent({ profile, online }: { profile: Profile; online: boolean }) {
   );
 }
 
+function Onboarding() {
+  function proceed() {
+    const next = destination();
+    sessionStorage.removeItem(key);
+    location.replace(next);
+  }
+  return (
+    <>
+      <h1 className="title-l">Настройки</h1>
+      <p className="text-ink-muted">Настройки кабинета появятся позже.</p>
+      <button type="button" className={primary} onClick={proceed}>
+        Продолжить
+      </button>
+    </>
+  );
+}
+
 export function Access({ children }: { children: ReactNode }) {
   const session = useSyncExternalStore(account.session.listen, account.session.get);
   const online = useSyncExternalStore(watchNetwork, () => navigator.onLine);
@@ -187,25 +210,27 @@ export function Access({ children }: { children: ReactNode }) {
   }, []);
   const login = location.pathname === "/login";
   const consent = location.pathname === "/consent";
+  const onboarding = location.pathname === onboardingPath;
   const guest = session.state === "guest" || (!online && session.state === "unavailable");
   const required = session.state === "active" && session.profile.consentsRequired.length > 0;
   useEffect(() => {
     if ((guest && !login) || (required && !consent)) {
-      if (!login && !consent) sessionStorage.setItem(key, location.pathname + location.search + location.hash);
+      if (!login && !consent && !onboarding)
+        sessionStorage.setItem(key, location.pathname + location.search + location.hash);
       location.replace(guest ? "/login" : "/consent");
-    } else if (session.state === "active" && !required) {
+    } else if (session.state === "active" && !required && !onboarding) {
       const next = destination();
       sessionStorage.removeItem(key);
       if (login || consent) location.replace(next);
     }
-  }, [guest, login, required, consent, session]);
+  }, [guest, login, required, consent, session, onboarding]);
   useEffect(() => {
     if (!online && session.state === "unavailable") {
       window.addEventListener("online", account.refresh);
       return () => window.removeEventListener("online", account.refresh);
     }
   }, [online, session]);
-  if (session.state === "active" && !required && !login && !consent) return children;
+  if (session.state === "active" && !required && !login && !consent && !onboarding) return children;
   return (
     <main className="grid min-h-dvh place-items-center p-4">
       <section className="grid w-full max-w-md gap-4 rounded-xl border border-line bg-surface p-6 md:p-8">
@@ -213,6 +238,8 @@ export function Access({ children }: { children: ReactNode }) {
           <Login online={online} />
         ) : session.state === "active" && required && consent ? (
           <Consent profile={session.profile} online={online} />
+        ) : session.state === "active" && !required && onboarding ? (
+          <Onboarding />
         ) : session.state === "unavailable" && online ? (
           <>
             <p role="alert">Не удалось проверить сессию</p>
