@@ -1,7 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { OpenAPIHono, type z } from "@hono/zod-openapi";
+import { Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { type AccountsRepository, accountRoutes, oauthRoutes } from "./modules/accounts/index.ts";
+import { adminRoutes, type ReadAdminSession, type StaffRepository } from "./modules/admin/index.ts";
 import { healthRoutes } from "./modules/health/index.ts";
 import { type WorkspacesRepository, workspaceRoutes } from "./modules/workspaces/index.ts";
 import { type Clock, type ControllableClock, createSystemClock } from "./platform/clock/index.ts";
@@ -11,6 +13,7 @@ import type { Logger } from "./platform/logger/index.ts";
 import { securityHeaders } from "./platform/security/headers.ts";
 import { requireSession, requireWorkspace } from "./platform/sessions/index.ts";
 import { createSpa } from "./platform/spa/index.ts";
+import { testAdminSessions } from "./platform/testing/admin.ts";
 import { testRoutes } from "./platform/testing/routes.ts";
 
 export const API_PREFIX = "/api/v1";
@@ -19,6 +22,8 @@ export type AppDeps = {
   oauth?: import("./platform/oauth/yandex.ts").YandexConfig | undefined;
   vk?: import("./platform/oauth/vk.ts").VkConfig | undefined;
   logger: Logger;
+  staff?: StaffRepository | undefined;
+  readAdminSession?: ReadAdminSession | undefined;
   workspaces?: WorkspacesRepository | undefined;
   accounts?: AccountsRepository | undefined;
   publicHttps?: boolean | undefined;
@@ -97,6 +102,12 @@ export function createApp(deps: AppDeps): OpenAPIHono {
   const clock = deps.testClock ?? deps.clock ?? createSystemClock();
   if (deps.testClock)
     app.route("/__test", testRoutes({ clock: deps.testClock, jobs: deps.jobs, accounts: deps.accounts }));
+
+  const testAdmin = deps.testClock && deps.staff ? testAdminSessions(deps.staff, clock) : undefined;
+  if (testAdmin) app.route("/__test", testAdmin.routes);
+  // Обычный Hono подключает обработчики без переноса схем админки в OpenAPI преподавателя.
+  const admin = adminRoutes(deps.staff, testAdmin?.readSession ?? deps.readAdminSession);
+  app.route("/", new Hono().route("/", admin));
 
   const api = createApiRouter();
   api.use(

@@ -1,8 +1,12 @@
-// Команда `pnpm gen:openapi`: пишет apps/api/openapi.json.
 import { writeFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { buildOpenApiDocument } from "./openapi.ts";
+import { buildAdminOpenApiDocument, buildOpenApiDocument } from "./openapi.ts";
 
-const outPath = resolve(import.meta.dirname, "..", "openapi.json");
-writeFileSync(outPath, `${JSON.stringify(buildOpenApiDocument(), null, 2)}\n`);
-console.log(`OpenAPI записан: ${outPath}`);
+for (const [file, build] of [
+  ["openapi.json", buildOpenApiDocument],
+  ["admin-openapi.json", buildAdminOpenApiDocument],
+] as const) {
+  const outPath = resolve(import.meta.dirname, "..", file);
+  writeFileSync(outPath, `${JSON.stringify(build(), null, 2)}\n`);
+  console.log(`OpenAPI записан: ${outPath}`);
+}

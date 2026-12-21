@@ -7,3 +7,4 @@ export * from "../../src/modules/accounts/db/schema.ts";
 export const unmigratedProbe = pgTable("unmigrated_probe", {
   id: uuid("id").primaryKey(),
 });
+export * from "../../src/modules/admin/db/schema.ts";
