@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Проверяет заголовок коммита по Conventional Commits (docs/process.md §9).
+// Проверяет заголовок коммита по Conventional Commits (README.md).
 // Запускается из хука commit-msg (lefthook.yml) с путём к файлу сообщения.
 
 import { readFileSync } from "node:fs";
@@ -29,7 +29,7 @@ if (!HEADER.test(header) && !GIT_GENERATED.test(header)) {
       "Формат: <тип>(<область>): <описание>, область можно опустить.",
       `Типы: ${TYPES.join(", ")}.`,
       "Пример: feat(schedule): SH-030 генерация уроков по слотам",
-      "Правила: docs/process.md §9.",
+      "Правила: README.md.",
     ].join("\n"),
   );
   process.exit(1);

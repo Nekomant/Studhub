@@ -1,10 +1,7 @@
-// Локальные переменные окружения из `.env` (docs/process.md §7.1). Модуль общий для хука SessionStart
-// (scripts/hooks/session-env.mjs) и фабрики (scripts/factory.mjs): список разрешённых переменных лежит здесь один.
+// Разрешённые переменные окружения для хука SessionStart.
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
-// Единственный список переменных, которые хук и фабрика передают в сессию и в процесс claude.
-// Новую переменную добавляем сюда и в docs/process.md §7.1.
 export const ALLOWED = ["POSTGRES_PORT", "DATABASE_URL", "TEST_DATABASE_URL"];
 
 // Простой разбор `<dir>/.env`: KEY=VALUE, комментарии и пустые строки пропускаются, берутся только переменные из ALLOWED.
