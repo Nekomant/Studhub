@@ -146,7 +146,7 @@
                     },
                     "defaultTimezone": {
                       "type": "string",
-                      "minLength": 1
+                      "description": "Сохранённая зона кабинета. В старых кабинетах возможно смещение UTC"
                     },
                     "lateCancelWindowHours": {
                       "type": "integer",
@@ -390,7 +390,8 @@
                   },
                   "defaultTimezone": {
                     "type": "string",
-                    "minLength": 1
+                    "minLength": 1,
+                    "description": "Идентификатор зоны или ссылка IANA"
                   },
                   "lateCancelWindowHours": {
                     "type": "integer",
@@ -436,7 +437,7 @@
                     },
                     "defaultTimezone": {
                       "type": "string",
-                      "minLength": 1
+                      "description": "Сохранённая зона кабинета. В старых кабинетах возможно смещение UTC"
                     },
                     "lateCancelWindowHours": {
                       "type": "integer",
@@ -905,7 +906,8 @@
                   },
                   "timezone": {
                     "type": "string",
-                    "minLength": 1
+                    "minLength": 1,
+                    "description": "Идентификатор зоны или ссылка IANA"
                   }
                 },
                 "additionalProperties": false
@@ -1155,7 +1157,8 @@
                   },
                   "timezone": {
                     "type": "string",
-                    "minLength": 1
+                    "minLength": 1,
+                    "description": "Идентификатор зоны или ссылка IANA"
                   }
                 },
                 "required": [

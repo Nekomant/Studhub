@@ -16,6 +16,7 @@ const settings = z.strictObject({
   noShowChargePct: pct,
 });
 const workspace = settings.extend({
+  defaultTimezone: z.string().describe("Сохранённая зона кабинета. В старых кабинетах возможно смещение UTC"),
   id: z.uuid(),
   plan: z.string(),
   storage: z.object({ usedBytes: z.int(), limitBytes: z.int() }),

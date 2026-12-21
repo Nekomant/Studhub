@@ -86,6 +86,7 @@ export interface paths {
                             name: string;
                             /** @enum {string} */
                             defaultCurrency: "RUB" | "KZT" | "USD";
+                            /** @description Сохранённая зона кабинета. В старых кабинетах возможно смещение UTC */
                             defaultTimezone: string;
                             lateCancelWindowHours: number;
                             lateCancelChargePct: number;
@@ -176,6 +177,7 @@ export interface paths {
                         name?: string;
                         /** @enum {string} */
                         defaultCurrency?: "RUB" | "KZT" | "USD";
+                        /** @description Идентификатор зоны или ссылка IANA */
                         defaultTimezone?: string;
                         lateCancelWindowHours?: number;
                         lateCancelChargePct?: number;
@@ -194,6 +196,7 @@ export interface paths {
                             name: string;
                             /** @enum {string} */
                             defaultCurrency: "RUB" | "KZT" | "USD";
+                            /** @description Сохранённая зона кабинета. В старых кабинетах возможно смещение UTC */
                             defaultTimezone: string;
                             lateCancelWindowHours: number;
                             lateCancelChargePct: number;
@@ -381,6 +384,7 @@ export interface paths {
                 content: {
                     "application/json": {
                         displayName?: string;
+                        /** @description Идентификатор зоны или ссылка IANA */
                         timezone?: string;
                     };
                 };
@@ -493,6 +497,7 @@ export interface paths {
                             kind: "pd_processing" | "terms";
                             version: string;
                         }[];
+                        /** @description Идентификатор зоны или ссылка IANA */
                         timezone: string;
                     };
                 };
