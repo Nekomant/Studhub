@@ -18,6 +18,14 @@ const link = "text-plum-ink underline underline-offset-2";
 const onboardingPath = "/onboarding/settings";
 const key = "studhub.return";
 let signingOut = false;
+const sessionEvents = typeof BroadcastChannel === "undefined" ? null : new BroadcastChannel("studhub.session");
+// Подписываемся до первого /me, чтобы поздний ответ не восстановил закрытую сессию.
+sessionEvents?.addEventListener("message", (event) => {
+  if (event.data !== "logout") return;
+  signingOut = true;
+  sessionStorage.removeItem(key);
+  account.clear();
+});
 function destination() {
   const path = sessionStorage.getItem(key);
   if (path?.startsWith("/") && !/^\/[\\/]/.test(path) && new URL(path, location.origin).origin === location.origin)
@@ -84,6 +92,7 @@ export function Logout({ disabled = false, allowAll = false }: { disabled?: bool
       if (!result.response.ok) throw Error();
       sessionStorage.removeItem(key);
       cache.clear();
+      sessionEvents?.postMessage("logout");
       signingOut = true;
       account.clear();
       location.replace("/login");
@@ -265,7 +274,9 @@ export function Access({ children }: { children: ReactNode }) {
       if (event.persisted) void account.refresh();
     }
     window.addEventListener("pageshow", restore);
-    return () => window.removeEventListener("pageshow", restore);
+    return () => {
+      window.removeEventListener("pageshow", restore);
+    };
   }, []);
   const login = location.pathname === "/login";
   const consent = location.pathname === "/consent";

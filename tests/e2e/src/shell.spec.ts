@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { emptyStudents } from "./support/empty-students.ts";
 import { moreScreens, navigationName, tabScreens } from "./support/screens.ts";
 import { signedIn } from "./support/session.ts";
 
@@ -93,7 +94,7 @@ test.describe("[SH-008 AC-2] оболочка на компьютере: бок�
 });
 
 test.describe("[SH-008 AC-2] адреса экранов по screens.md §3.2", () => {
-  test("[SH-008 AC-2] каждый адрес открывает заглушку с заголовком экрана", async ({ page }) => {
+  test("[SH-008 AC-2] каждый адрес открывает экран с его заголовком", async ({ page }) => {
     for (const screen of [...tabScreens, ...moreScreens]) {
       await page.goto(screen.path);
       await expect(page.getByRole("heading", { level: 1, name: screen.name })).toBeVisible();
@@ -120,4 +121,5 @@ test.describe("[SH-008 AC-2] адреса экранов по screens.md §3.2",
 
 test.beforeEach(async ({ page }) => {
   await signedIn(page);
+  await emptyStudents(page);
 });

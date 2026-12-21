@@ -22,7 +22,7 @@ function validate(name: string, value: string) {
   return max !== undefined && (!/^\d+$/.test(value) || Number(value) > max) ? `Введите целое число от 0 до ${max}` : "";
 }
 
-function UnsavedChanges() {
+export function UnsavedChanges() {
   const dialog = useRef<HTMLDialogElement>(null);
   const blocker = useBlocker({ shouldBlockFn: () => true, withResolver: true });
   useEffect(() => {
