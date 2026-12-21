@@ -7,6 +7,8 @@ const postgresUrl = z
   .string()
   .refine((value) => /^postgres(ql)?:\/\/.+/.test(value), "должен начинаться с postgres://");
 
+const documentUrl = z.union([z.url({ protocol: /^https$/ }), z.string().regex(/^\/[a-zA-Z0-9_-][a-zA-Z0-9_./-]*$/)]);
+
 export const configSchema = z
   .object({
     NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
@@ -15,6 +17,10 @@ export const configSchema = z
     // Папка со сборкой SPA. В образе это /app/web; локально пусто, SPA раздаёт Vite.
     WEB_ROOT: z.string().min(1).optional(),
     DATABASE_URL: postgresUrl,
+    PD_PROCESSING_VERSION: z.string().trim().min(1).optional(),
+    PD_PROCESSING_URL: documentUrl.optional(),
+    TERMS_VERSION: z.string().trim().min(1).optional(),
+    TERMS_URL: documentUrl.optional(),
     VK_OAUTH_COOKIE_SECRET: z.string().trim().min(32).optional(),
     VK_OAUTH_CLIENT_ID: z.string().trim().min(1).optional(),
     YANDEX_OAUTH_CLIENT_ID: z.string().trim().min(1).optional(),

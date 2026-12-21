@@ -2,6 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import type { Context } from "hono";
 import { getCookie, setCookie } from "hono/cookie";
 import { createMiddleware } from "hono/factory";
+import { z } from "zod";
 import type { AccountsRepository, SessionContext, SessionKind } from "../../modules/accounts/index.ts";
 import type { Clock } from "../clock/index.ts";
 import { ProblemError } from "../errors/problem.ts";
@@ -89,3 +90,17 @@ export function requireSession(deps: AuthDeps, options: { endingSession?: boolea
     await next();
   });
 }
+
+type WorkspaceContext = Exclude<Awaited<ReturnType<AccountsRepository["workspaceAccess"]>>, string>;
+
+// Подключается после requireSession к маршрутам с параметром workspaceId.
+export const requireWorkspace = createMiddleware<{
+  Variables: SessionEnv["Variables"] & { workspace: WorkspaceContext };
+}>(async (c, next) => {
+  const id = z.uuid().safeParse(c.req.param("workspaceId"));
+  const access = id.success ? await c.var.accounts.workspaceAccess(c.var.session, id.data) : "not_found";
+  if (access === "consent_required") throw new ProblemError({ status: 403, code: access, title: "Требуется согласие" });
+  if (access === "not_found") throw new ProblemError({ status: 404, code: access, title: "Кабинет не найден" });
+  c.set("workspace", access);
+  await next();
+});

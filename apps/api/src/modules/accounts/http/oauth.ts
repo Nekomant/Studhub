@@ -1,5 +1,4 @@
 import { createHmac, randomBytes } from "node:crypto";
-import { isIP } from "node:net";
 import { createRoute, OpenAPIHono, z } from "@hono/zod-openapi";
 import type { Context, MiddlewareHandler } from "hono";
 import type { Clock } from "../../../platform/clock/index.ts";
@@ -9,6 +8,7 @@ import { type VkConfig, vk } from "../../../platform/oauth/vk.ts";
 import { type YandexConfig, yandex } from "../../../platform/oauth/yandex.ts";
 import { newSession, writeSessionCookie } from "../../../platform/sessions/index.ts";
 import type { AccountsRepository } from "../db/repository.ts";
+import { clientAddress } from "./address.ts";
 
 type Options = {
   accounts?: AccountsRepository | undefined;
@@ -18,9 +18,6 @@ type Options = {
   vk?: VkConfig | undefined;
   test: boolean;
 };
-// Начальные версии документов. SH-019 использует те же значения при записи согласий.
-const versions = { pd_processing: "1", terms: "1" };
-
 function limiter() {
   const counts = new Map<string, number>();
   let window = -1;
@@ -30,9 +27,7 @@ function limiter() {
       counts.clear();
       window = current;
     }
-    // В production единственный вход в API идёт через Caddy.
-    const forwarded = proxy ? c.req.header("X-Forwarded-For")?.split(",").at(-1)?.trim() : undefined;
-    const address = forwarded && isIP(forwarded) ? forwarded : (c.env?.incoming?.socket?.remoteAddress ?? "local");
+    const address = clientAddress(c, proxy) ?? "local";
     const count = counts.get(address) ?? 0;
     if (count >= 20 || (!count && counts.size >= 50000)) return false;
     counts.set(address, count + 1);
@@ -105,7 +100,7 @@ export function oauthRoutes(options: Options) {
           const result = await current.callback(c, now);
           if (!result) return c.redirect("/login?error=cancelled", 302);
           const { token, session } = newSession(options.clock, "cookie");
-          const login = await options.accounts.login(result.profile, session, versions);
+          const login = await options.accounts.login(result.profile, session);
           writeSessionCookie(c, token);
           return c.redirect(login.needsConsent ? "/consent" : result.returnTo, 302);
         } catch (error) {

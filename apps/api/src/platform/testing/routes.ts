@@ -4,7 +4,7 @@ import type { AccountsRepository } from "../../modules/accounts/index.ts";
 import type { ControllableClock } from "../clock/index.ts";
 import { problemResponse } from "../errors/problem.ts";
 import type { Jobs } from "../jobs/index.ts";
-import { createSession, writeSessionCookie } from "../sessions/index.ts";
+import { createSession, requireSession, requireWorkspace, writeSessionCookie } from "../sessions/index.ts";
 
 // Тестовые маршруты. Приложение регистрирует их только при APP_MODE=test (app.ts).
 // Это обычный Hono без zod-openapi: маршруты не попадают в openapi.json и в сгенерированный клиент.
@@ -33,6 +33,9 @@ export function testRoutes(deps: {
 
   const accounts = deps.accounts;
   if (accounts) {
+    app.get("/workspaces/:workspaceId", requireSession(deps), requireWorkspace, (c) =>
+      c.json({ workspaceId: c.var.workspace.workspaceId }),
+    );
     app.post("/sessions", async (c) => {
       const body = sessionBody.safeParse(await c.req.json().catch(() => undefined));
       if (!body.success)
