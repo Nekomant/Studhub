@@ -4,6 +4,7 @@ import { runMigrations } from "./db/migrate.ts";
 import { createAccountsRepository } from "./modules/accounts/index.ts";
 import { createStaffRepository } from "./modules/admin/index.ts";
 import { createHealthRepository } from "./modules/health/index.ts";
+import { createStudentsRepository } from "./modules/students/index.ts";
 import { createWorkspacesRepository } from "./modules/workspaces/index.ts";
 import { createControllableClock } from "./platform/clock/index.ts";
 import { runStartupConfigCheck } from "./platform/config/index.ts";
@@ -39,6 +40,7 @@ if (config) {
   const logger = createLogger({ level: config.NODE_ENV === "production" ? "info" : "debug" });
   const health = createHealthRepository(config.DATABASE_URL, logger);
   const workspaces = createWorkspacesRepository(config.DATABASE_URL, logger);
+  const students = createStudentsRepository(config.DATABASE_URL, logger);
   const staff = createStaffRepository(config.DATABASE_URL, logger);
   const accounts = createAccountsRepository(config.DATABASE_URL, logger, config);
   // В тестовом режиме часы управляются командой POST /__test/clock, иначе приложение берёт системные.
@@ -52,6 +54,7 @@ if (config) {
     staff,
     adminKey: config.ADMIN_TOTP_KEY,
     workspaces,
+    students,
     oauth:
       config.YANDEX_OAUTH_CLIENT_ID && config.YANDEX_OAUTH_CLIENT_SECRET && config.OAUTH_ORIGIN
         ? {
@@ -100,7 +103,7 @@ if (config) {
         stopJobs: async () => {
           startup.abort();
           await starting;
-          await Promise.all([jobs.stop(), staff.close(), accounts.close(), workspaces.close()]);
+          await Promise.all([jobs.stop(), staff.close(), accounts.close(), workspaces.close(), students.close()]);
         },
       },
       { logger, httpTimeoutMs: 10_000, jobsTimeoutMs: 10_000 },

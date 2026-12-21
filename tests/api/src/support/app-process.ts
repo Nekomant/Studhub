@@ -70,7 +70,7 @@ async function freePort(): Promise<number> {
   });
 }
 
-export type AppProcess = { baseUrl: string; stop: () => Promise<void> };
+export type AppProcess = { baseUrl: string; stop: () => Promise<void>; logs: () => string };
 
 // Процесс завершился при запуске: например, порт успел занять другой процесс (EADDRINUSE).
 class EarlyExitError extends Error {}
@@ -158,7 +158,7 @@ async function startOnce(options: ProcessOptions): Promise<AppProcess> {
     }),
   ]);
   clearTimeout(timer);
-  if (outcome === "ready") return { baseUrl, stop };
+  if (outcome === "ready") return { baseUrl, stop, logs: tail };
   await stop();
   if (outcome === "timeout") throw new Error(`приложение не запустилось за 30 с:\n${tail()}`);
   throw new EarlyExitError(`приложение завершилось при запуске (код ${outcome}):\n${tail()}`);
