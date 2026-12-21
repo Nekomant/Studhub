@@ -82,12 +82,12 @@ it("[SH-085 AC-1] оба провайдера требуют TOTP до выда�
   for (const provider of ["vk", "yandex"] as const) {
     const r = await oauth(provider);
     expect(r.status).toBe(401);
-    expect(r.headers.get("set-cookie")).not.toContain("sh_admin_session=");
+    expect(r.headers.getSetCookie().some((value) => value.startsWith("sh_admin_session="))).toBe(false);
     const challenge = cookie(r, "sh_admin_pending");
     const bad = await verify(challenge, "000000");
     expect(bad.response.status).toBe(401);
     expect(bad.error).toMatchObject({ code: "invalid_code" });
-    expect(bad.response.headers.get("set-cookie")).not.toContain("sh_admin_session=");
+    expect(bad.response.headers.getSetCookie().some((value) => value.startsWith("sh_admin_session="))).toBe(false);
     expect(await sql("SELECT 1 FROM admin_session WHERE user_id=$1", userId)).toHaveLength(provider === "vk" ? 0 : 1);
     const { response } = await verify(challenge, provider === "vk" ? code : "359152");
     expect(response.status).toBe(204);
@@ -150,9 +150,20 @@ it("[SH-085 AC-5] команда требует новый код и досту�
     await normal.stop();
   }
 });
+it("[SH-085 AC-6] новый вход через OAuth не позволяет повторно использовать код в том же интервале", async () => {
+  await login();
+  const challenge = await pending();
+  const replay = await verify(challenge);
+  expect(replay.response.status).toBe(401);
+  expect(replay.error).toMatchObject({ code: "invalid_code" });
+  expect(await sql("SELECT 1 FROM admin_session WHERE user_id=$1", userId)).toHaveLength(1);
+  await app.setClock(new Date(89000));
+  expect((await verify(challenge, "359152")).response.status).toBe(204);
+  expect(await sql("SELECT 1 FROM admin_session WHERE user_id=$1", userId)).toHaveLength(2);
+});
 it("[SH-085 AC-6] при двух одновременных входах код принимается один раз", async () => {
-  const attempts = await Promise.all([pending(), pending()]);
-  const results = await Promise.all(attempts.map((x) => verify(x)));
+  const challenge = await pending();
+  const results = await Promise.all([verify(challenge), verify(challenge)]);
   expect(results.map((x) => x.response.status).sort()).toEqual([204, 401]);
   expect(results.find((x) => x.response.status === 401)?.error).toMatchObject({ code: "invalid_code" });
 });
