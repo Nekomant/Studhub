@@ -1,5 +1,7 @@
 import { appRoutes, startPath } from "@studhub/client-core";
 import { createRootRoute, createRoute, createRouter, redirect } from "@tanstack/react-router";
+import { account } from "./api.ts";
+import { Logout } from "./screens/access.tsx";
 import { NotFound } from "./screens/not-found.tsx";
 import { ServerStatus } from "./screens/server-status.tsx";
 import { Stub } from "./screens/stub.tsx";
@@ -16,12 +18,23 @@ const indexRoute = createRoute({
   },
 });
 
+function Today() {
+  const session = account.session.get();
+  return (
+    <>
+      {session.state === "active" && <p className="mt-3">{session.profile.displayName}</p>}
+      <ServerStatus />
+      <Logout />
+    </>
+  );
+}
+
 const screenRoutes = appRoutes.map((entry) =>
   createRoute({
     getParentRoute: () => rootRoute,
     path: entry.path,
     // Статус сервера на стартовом экране проверяет связь SPA с API; настоящий экран «Сегодня» его заменит.
-    component: () => <Stub title={entry.label}>{entry.path === startPath ? <ServerStatus /> : null}</Stub>,
+    component: () => <Stub title={entry.label}>{entry.path === startPath ? <Today /> : null}</Stub>,
   }),
 );
 

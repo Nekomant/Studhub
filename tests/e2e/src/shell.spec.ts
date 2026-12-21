@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { moreScreens, navigationName, tabScreens } from "./support/screens.ts";
+import { signedIn } from "./support/session.ts";
 
 const phone = { width: 375, height: 812 };
 const desktop = { width: 1280, height: 800 };
@@ -115,4 +116,8 @@ test.describe("[SH-008 AC-2] адреса экранов по screens.md §3.2",
     await expect(page).toHaveURL(/\/more$/);
     await expect(page.getByRole("heading", { level: 1, name: "Ещё" })).toBeVisible();
   });
+});
+
+test.beforeEach(async ({ page }) => {
+  await signedIn(page);
 });

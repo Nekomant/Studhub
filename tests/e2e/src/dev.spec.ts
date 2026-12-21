@@ -4,6 +4,7 @@ import { connect, createServer } from "node:net";
 import { resolve } from "node:path";
 import { expect, test } from "@playwright/test";
 import pg from "pg";
+import { signedIn } from "./support/session.ts";
 
 // Тест запускает `pnpm dev` (scripts/dev.mjs): API и dev-сервер SPA на свободных портах, БД отдельная.
 // Тест знает приложения только по командам и HTTP (ТД §13, правило 1).
@@ -200,4 +201,8 @@ test("[SH-008 AC-1] `pnpm dev` выходит с кодом ошибки, есл
     if (!hasExited(child)) child.kill("SIGKILL");
     await new Promise((resolveClose) => busy.close(resolveClose));
   }
+});
+
+test.beforeEach(async ({ page }) => {
+  await signedIn(page);
 });

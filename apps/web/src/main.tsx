@@ -5,6 +5,10 @@ import { createRoot } from "react-dom/client";
 import { registerServiceWorker } from "./pwa.ts";
 import { router } from "./router.tsx";
 import "./styles.css";
+import { account } from "./api.ts";
+import { Access } from "./screens/access.tsx";
+
+void account.refresh();
 
 const queryClient = new QueryClient();
 const container = document.getElementById("root");
@@ -13,7 +17,9 @@ if (!container) throw new Error("В index.html нет элемента #root");
 createRoot(container).render(
   <StrictMode>
     <QueryClientProvider client={queryClient}>
-      <RouterProvider router={router} />
+      <Access>
+        <RouterProvider router={router} />
+      </Access>
     </QueryClientProvider>
   </StrictMode>,
 );
