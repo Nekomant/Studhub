@@ -33,7 +33,7 @@ export function testRoutes(deps: {
 
   const accounts = deps.accounts;
   if (accounts) {
-    app.get("/workspaces/:workspaceId", requireSession(deps), requireWorkspace, (c) =>
+    app.get("/workspaces/:wid", requireSession(deps), requireWorkspace, (c) =>
       c.json({ workspaceId: c.var.workspace.workspaceId }),
     );
     app.post("/sessions", async (c) => {

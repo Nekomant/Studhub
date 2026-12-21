@@ -3,11 +3,13 @@ import { OpenAPIHono, type z } from "@hono/zod-openapi";
 import { HTTPException } from "hono/http-exception";
 import { type AccountsRepository, accountRoutes, oauthRoutes } from "./modules/accounts/index.ts";
 import { healthRoutes } from "./modules/health/index.ts";
+import { type WorkspacesRepository, workspaceRoutes } from "./modules/workspaces/index.ts";
 import { type Clock, type ControllableClock, createSystemClock } from "./platform/clock/index.ts";
 import { ProblemError, problemResponse } from "./platform/errors/problem.ts";
 import type { Jobs } from "./platform/jobs/index.ts";
 import type { Logger } from "./platform/logger/index.ts";
 import { securityHeaders } from "./platform/security/headers.ts";
+import { requireSession, requireWorkspace } from "./platform/sessions/index.ts";
 import { createSpa } from "./platform/spa/index.ts";
 import { testRoutes } from "./platform/testing/routes.ts";
 
@@ -17,6 +19,7 @@ export type AppDeps = {
   oauth?: import("./platform/oauth/yandex.ts").YandexConfig | undefined;
   vk?: import("./platform/oauth/vk.ts").VkConfig | undefined;
   logger: Logger;
+  workspaces?: WorkspacesRepository | undefined;
   accounts?: AccountsRepository | undefined;
   publicHttps?: boolean | undefined;
   // Проверка БД для /healthz. Возвращает промис, который падает, если БД недоступна.
@@ -96,6 +99,12 @@ export function createApp(deps: AppDeps): OpenAPIHono {
     app.route("/__test", testRoutes({ clock: deps.testClock, jobs: deps.jobs, accounts: deps.accounts }));
 
   const api = createApiRouter();
+  api.use(
+    "/workspaces/:wid/*",
+    requireSession({ accounts: deps.accounts, clock, publicHttps: deps.publicHttps }),
+    requireWorkspace,
+  );
+  api.route("/", workspaceRoutes(deps.workspaces, clock));
   api.route("/", accountRoutes({ accounts: deps.accounts, clock, publicHttps: deps.publicHttps }));
   api.route(
     "/",

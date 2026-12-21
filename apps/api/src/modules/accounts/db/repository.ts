@@ -220,6 +220,16 @@ export function createAccountsRepository(databaseUrl: string, logger: Logger, co
         });
       return session;
     },
+    async updateProfile(
+      ctx: SessionContext,
+      changes: { displayName?: string | undefined; timezone?: string | undefined },
+      updatedAt: Date,
+    ) {
+      await db
+        .update(users)
+        .set({ ...changes, updatedAt })
+        .where(eq(users.id, ctx.userId));
+    },
     async profile(ctx: SessionContext) {
       const [profile] = await db
         .select({
