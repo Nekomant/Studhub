@@ -125,7 +125,7 @@ it("[SH-085 AC-4] две действующие cookie сотрудника от
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ kind: "cookie", userId }),
   });
-  const teacher = { cookie: `sh_session=${(await r.json()).token}` };
+  const teacher = { cookie: `sh_session=${((await r.json()) as { token: string }).token}` };
   expect((await app.client.GET("/api/v1/me", { headers: teacher })).response.status).toBe(200);
   expect((await client.GET(me, { headers: teacher })).response.status).toBe(404);
   const headers = await login();

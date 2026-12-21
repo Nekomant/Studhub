@@ -43,6 +43,13 @@
       "when": 1797827060843,
       "tag": "0005_platform_staff",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1797829014155,
+      "tag": "0006_admin_login",
+      "breakpoints": true
     }
   ]
 }

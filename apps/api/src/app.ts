@@ -22,6 +22,7 @@ export type AppDeps = {
   oauth?: import("./platform/oauth/yandex.ts").YandexConfig | undefined;
   vk?: import("./platform/oauth/vk.ts").VkConfig | undefined;
   logger: Logger;
+  adminKey?: string | undefined;
   staff?: StaffRepository | undefined;
   readAdminSession?: ReadAdminSession | undefined;
   workspaces?: WorkspacesRepository | undefined;
@@ -106,7 +107,14 @@ export function createApp(deps: AppDeps): OpenAPIHono {
   const testAdmin = deps.testClock && deps.staff ? testAdminSessions(deps.staff, clock) : undefined;
   if (testAdmin) app.route("/__test", testAdmin.routes);
   // Обычный Hono подключает обработчики без переноса схем админки в OpenAPI преподавателя.
-  const admin = adminRoutes(deps.staff, testAdmin?.readSession ?? deps.readAdminSession);
+  const admin = adminRoutes(deps.staff, testAdmin?.readSession ?? deps.readAdminSession, {
+    clock,
+    oauth: deps.oauth,
+    vk: deps.vk,
+    key: deps.adminKey,
+    test: !!deps.testClock,
+    publicHttps: deps.publicHttps,
+  });
   app.route("/", new Hono().route("/", admin));
 
   const api = createApiRouter();

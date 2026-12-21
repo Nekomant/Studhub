@@ -50,6 +50,7 @@ if (config) {
     logger,
     accounts,
     staff,
+    adminKey: config.ADMIN_TOTP_KEY,
     workspaces,
     oauth:
       config.YANDEX_OAUTH_CLIENT_ID && config.YANDEX_OAUTH_CLIENT_SECRET && config.OAUTH_ORIGIN

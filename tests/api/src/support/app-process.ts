@@ -99,20 +99,39 @@ function watchReady(child: ChildProcess, port: number): Promise<void> {
   });
 }
 
-type ProcessOptions = { databaseUrl: string; testMode: boolean; terms?: { version: string; url: string } | undefined };
+type ProcessOptions = {
+  adminOAuthKey?: string | undefined;
+  databaseUrl: string;
+  testMode: boolean;
+  terms?: { version: string; url: string } | undefined;
+};
 
 async function startOnce(options: ProcessOptions): Promise<AppProcess> {
   const port = await freePort();
   const baseUrl = `http://127.0.0.1:${port}`;
-  const child = spawn(process.execPath, ["src/main.ts"], {
-    cwd: apiRoot,
-    env: appEnv(options.databaseUrl, {
-      ...(options.terms ? { TERMS_VERSION: options.terms.version, TERMS_URL: options.terms.url } : {}),
-      PORT: String(port),
-      APP_MODE: options.testMode ? "test" : "",
-    }),
-    stdio: ["ignore", "pipe", "pipe"],
-  });
+  const child = spawn(
+    process.execPath,
+    [...(options.adminOAuthKey ? ["--import", resolve(import.meta.dirname, "oauth-fixture.ts")] : []), "src/main.ts"],
+    {
+      cwd: apiRoot,
+      env: appEnv(options.databaseUrl, {
+        ...(options.terms ? { TERMS_VERSION: options.terms.version, TERMS_URL: options.terms.url } : {}),
+        ...(options.adminOAuthKey
+          ? {
+              ADMIN_TOTP_KEY: options.adminOAuthKey,
+              OAUTH_ORIGIN: "https://teacher.example.org",
+              YANDEX_OAUTH_CLIENT_ID: "client",
+              YANDEX_OAUTH_CLIENT_SECRET: "fixture",
+              VK_OAUTH_CLIENT_ID: "client",
+              VK_OAUTH_COOKIE_SECRET: "x".repeat(32),
+            }
+          : {}),
+        PORT: String(port),
+        APP_MODE: options.testMode ? "test" : "",
+      }),
+      stdio: ["ignore", "pipe", "pipe"],
+    },
+  );
   const tail = collectTail(child);
   const ready = watchReady(child, port);
   // Если процесс теста завершился аварийно, приложение не остаётся висеть.

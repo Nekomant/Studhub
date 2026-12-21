@@ -1,6 +1,12 @@
 import { z } from "zod";
 import { type Provider, ProviderUnavailable } from "./index.ts";
-export type YandexConfig = { clientId: string; clientSecret: string; origin: string; request?: typeof fetch };
+export type YandexConfig = {
+  clientId: string;
+  clientSecret: string;
+  origin: string;
+  callbackPath?: string;
+  request?: typeof fetch;
+};
 const profile = z.object({
   id: z.string().min(1),
   client_id: z.string(),
@@ -11,7 +17,7 @@ const profile = z.object({
   first_name: z.string().nullish(),
 });
 export function yandex(config: YandexConfig): Provider {
-  const redirectUri = new URL("/api/v1/auth/yandex/callback", config.origin).href;
+  const redirectUri = new URL(config.callbackPath ?? "/api/v1/auth/yandex/callback", config.origin).href;
   const request = config.request ?? fetch;
   async function json(url: string, init: RequestInit) {
     const signal = AbortSignal.timeout(8000);
