@@ -4,6 +4,7 @@ import { account } from "./api.ts";
 import { Logout } from "./screens/access.tsx";
 import { NotFound } from "./screens/not-found.tsx";
 import { ServerStatus } from "./screens/server-status.tsx";
+import { More, Settings } from "./screens/settings.tsx";
 import { Stub } from "./screens/stub.tsx";
 import { AppShell } from "./shell/app-shell.tsx";
 
@@ -34,8 +35,22 @@ const screenRoutes = appRoutes.map((entry) =>
     getParentRoute: () => rootRoute,
     path: entry.path,
     // Статус сервера на стартовом экране проверяет связь SPA с API; настоящий экран «Сегодня» его заменит.
-    component: () => <Stub title={entry.label}>{entry.path === startPath ? <Today /> : null}</Stub>,
+    component: () =>
+      entry.key === "more" ? (
+        <More />
+      ) : entry.key === "settings" ? (
+        <Settings section="profile" />
+      ) : (
+        <Stub title={entry.label}>{entry.path === startPath ? <Today /> : null}</Stub>
+      ),
   }),
 );
 
-export const router = createRouter({ routeTree: rootRoute.addChildren([indexRoute, ...screenRoutes]) });
+const sections = (["workspace", "data"] as const).map((section) =>
+  createRoute({
+    getParentRoute: () => rootRoute,
+    path: `/more/settings/${section}`,
+    component: () => <Settings section={section} />,
+  }),
+);
+export const router = createRouter({ routeTree: rootRoute.addChildren([indexRoute, ...screenRoutes, ...sections]) });

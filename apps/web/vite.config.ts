@@ -23,6 +23,11 @@ function readDevPort(value: string | undefined): number {
 const devPort = readDevPort(process.env.WEB_PORT);
 
 export default defineConfig({
+  define: {
+    "import.meta.env.VITE_APP_VERSION": JSON.stringify(
+      process.env.VITE_APP_VERSION ?? new Date().toISOString().slice(0, 10),
+    ),
+  },
   plugins: [
     react(),
     tailwindcss(),

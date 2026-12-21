@@ -1,7 +1,9 @@
 import type { Profile } from "@studhub/client-core";
+import { useQueryClient } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { account, api } from "../api.ts";
+import { SettingsForm } from "./settings-form.tsx";
 
 const errors = new Map([
   ["cancelled", "Вход отменён"],
@@ -21,7 +23,7 @@ function destination() {
     return path;
   return "/today";
 }
-function watchNetwork(update: () => void) {
+export function watchNetwork(update: () => void) {
   window.addEventListener("online", update);
   window.addEventListener("offline", update);
   return () => {
@@ -69,15 +71,19 @@ function Login({ online }: { online: boolean }) {
   );
 }
 
-export function Logout({ disabled = false }: { disabled?: boolean }) {
+export function Logout({ disabled = false, allowAll = false }: { disabled?: boolean; allowAll?: boolean }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const cache = useQueryClient();
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
-  async function end() {
+  async function end(all = false) {
     setBusy(true);
     try {
-      const result = await api.POST("/api/v1/auth/logout");
+      const result = all ? await api.POST("/api/v1/auth/logout-all") : await api.POST("/api/v1/auth/logout");
       if (!result.response.ok) throw Error();
       sessionStorage.removeItem(key);
+      cache.clear();
+      account.clear();
       location.replace("/login");
     } catch {
       setFailed(true);
@@ -86,9 +92,39 @@ export function Logout({ disabled = false }: { disabled?: boolean }) {
   }
   return (
     <div className="mt-4 max-w-sm">
-      <button type="button" className={button} disabled={busy || disabled} onClick={end}>
+      <button type="button" className={button} disabled={busy || disabled} onClick={() => end()}>
         Выйти
       </button>
+      {allowAll && (
+        <>
+          <button
+            type="button"
+            className={button + " mt-3"}
+            disabled={busy || disabled}
+            onClick={() => dialog.current?.showModal()}
+          >
+            Выйти на всех устройствах
+          </button>
+          <dialog ref={dialog} className="m-auto max-w-sm rounded-xl bg-surface p-6 text-ink backdrop:bg-black/40">
+            <h3 className="title-m">Выйти на всех устройствах?</h3>
+            <p className="my-4">На каждом устройстве придётся войти заново.</p>
+            <button
+              className={primary}
+              type="button"
+              disabled={busy || disabled}
+              onClick={() => {
+                dialog.current?.close();
+                void end(true);
+              }}
+            >
+              Выйти
+            </button>
+            <button className={button + " mt-2"} type="button" onClick={() => dialog.current?.close()}>
+              Отмена
+            </button>
+          </dialog>
+        </>
+      )}
       {failed && <p role="alert">Не удалось выйти. Попробуйте ещё раз.</p>}
     </div>
   );
@@ -130,6 +166,7 @@ function Consent({ profile, online, onChanged }: { profile: Profile; online: boo
         if (!result || result.response.status >= 500) continue;
         if (result.data) {
           if (updated) sessionStorage.removeItem(key);
+          else sessionStorage.setItem(onboardingPath, profile.id);
           location.replace(updated ? "/today" : onboardingPath);
           return;
         }
@@ -203,7 +240,7 @@ function Consent({ profile, online, onChanged }: { profile: Profile; online: boo
   );
 }
 
-function Onboarding() {
+function Onboarding({ profile, online }: { profile: Profile; online: boolean }) {
   function proceed() {
     const next = destination();
     sessionStorage.removeItem(key);
@@ -211,15 +248,12 @@ function Onboarding() {
   }
   return (
     <>
+      <p className="small text-ink-muted">1 из 2</p>
       <h1 className="title-l">Настройки</h1>
-      <p className="text-ink-muted">Настройки кабинета появятся позже.</p>
-      <button type="button" className={primary} onClick={proceed}>
-        Продолжить
-      </button>
+      <SettingsForm profile={profile} online={online} proceed={proceed} />
     </>
   );
 }
-
 export function Access({ children }: { children: ReactNode }) {
   const [changed, setChanged] = useState(false);
   const session = useSyncExternalStore(account.session.listen, account.session.get);
@@ -234,6 +268,19 @@ export function Access({ children }: { children: ReactNode }) {
   const login = location.pathname === "/login";
   const consent = location.pathname === "/consent";
   const onboarding = location.pathname === onboardingPath;
+  const [first] = useState(() => sessionStorage.getItem(onboardingPath));
+  useEffect(() => {
+    sessionStorage.removeItem(onboardingPath);
+  }, []);
+  useEffect(() => {
+    if (
+      onboarding &&
+      session.state === "active" &&
+      !session.profile.consentsRequired.length &&
+      first !== session.profile.id
+    )
+      location.replace("/today");
+  }, [session, first, onboarding]);
   const guest = session.state === "guest" || (!online && session.state === "unavailable");
   const required = session.state === "active" && session.profile.consentsRequired.length > 0;
   useEffect(() => {
@@ -264,8 +311,8 @@ export function Access({ children }: { children: ReactNode }) {
             {changed && <p role="alert">Список документов изменился. Прочитайте их и подтвердите согласие заново.</p>}
             <Consent profile={session.profile} online={online} onChanged={() => setChanged(true)} />
           </>
-        ) : session.state === "active" && !required && onboarding ? (
-          <Onboarding />
+        ) : session.state === "active" && !required && onboarding && first === session.profile.id ? (
+          <Onboarding profile={session.profile} online={online} />
         ) : session.state === "unavailable" && online ? (
           <>
             <p role="alert">Не удалось проверить сессию</p>
