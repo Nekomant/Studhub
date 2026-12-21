@@ -18,7 +18,7 @@ type Options = {
   vk?: VkConfig | undefined;
   test: boolean;
 };
-function limiter() {
+export function limiter() {
   const counts = new Map<string, number>();
   let window = -1;
   return (c: Context, now: number, proxy: boolean) => {

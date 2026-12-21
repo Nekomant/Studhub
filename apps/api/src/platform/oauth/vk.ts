@@ -1,7 +1,13 @@
 import { z } from "zod";
 import { type Provider, ProviderUnavailable } from "./index.ts";
 
-export type VkConfig = { clientId: string; cookieSecret: string; origin: string; request?: typeof fetch };
+export type VkConfig = {
+  clientId: string;
+  cookieSecret: string;
+  origin: string;
+  callbackPath?: string;
+  request?: typeof fetch;
+};
 const host = "https://id.vk.ru";
 const userId = z.union([z.int().positive(), z.string().regex(/^[1-9]\d*$/)]).transform(String);
 const tokenSchema = z.object({
@@ -21,7 +27,7 @@ const profileSchema = z.object({
 
 export function vk(config: VkConfig): Provider {
   const request = config.request ?? fetch;
-  const redirectUri = new URL("/api/v1/auth/vk/callback", config.origin).href;
+  const redirectUri = new URL(config.callbackPath ?? "/api/v1/auth/vk/callback", config.origin).href;
   async function post(path: string, params: Record<string, string>, body: Record<string, string>) {
     const query = new URLSearchParams({ client_id: config.clientId, ...params });
     const signal = AbortSignal.timeout(8000);

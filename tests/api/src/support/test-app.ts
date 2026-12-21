@@ -6,6 +6,7 @@ import { createDatabase, dropDatabase, newDatabaseName, urlForDatabase } from ".
 export type StartOptions = {
   // false: приложение запускается без APP_MODE=test, тестовых маршрутов в нём нет. По умолчанию true.
   testMode?: boolean;
+  adminOAuthKey?: string;
   // Своя строка подключения вместо копии шаблона (например, к недоступной БД). БД при этом не создаётся и не удаляется.
   databaseUrl?: string;
   terms?: { version: string; url: string };
@@ -41,7 +42,12 @@ export async function startTestApp(options: StartOptions = {}): Promise<TestApp>
 
   let appProcess: Awaited<ReturnType<typeof startAppProcess>>;
   try {
-    appProcess = await startAppProcess({ databaseUrl, testMode: options.testMode ?? true, terms: options.terms });
+    appProcess = await startAppProcess({
+      adminOAuthKey: options.adminOAuthKey,
+      databaseUrl,
+      testMode: options.testMode ?? true,
+      terms: options.terms,
+    });
   } catch (error) {
     if (ownDatabase) await dropDatabase(ownDatabase);
     throw error;

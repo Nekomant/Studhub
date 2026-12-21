@@ -31,10 +31,10 @@ function localPath(path: string | undefined) {
   return target.length <= 1024 ? target : "/";
 }
 
-export function createFlow(provider: Provider, secret: string) {
-  const key = `sh_oauth_${provider.name}`;
+export function createFlow(provider: Provider, secret: string, admin = false) {
+  const key = admin ? `sh_admin_oauth_${provider.name}` : `sh_oauth_${provider.name}`;
   const options = {
-    path: `/api/v1/auth/${provider.name}/callback`,
+    path: `/api/${admin ? "admin/" : ""}v1/auth/${provider.name}/callback`,
     httpOnly: true,
     secure: true,
     sameSite: "Lax",

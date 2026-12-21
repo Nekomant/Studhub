@@ -21,6 +21,10 @@ export const configSchema = z
     PD_PROCESSING_URL: documentUrl.optional(),
     TERMS_VERSION: z.string().trim().min(1).optional(),
     TERMS_URL: documentUrl.optional(),
+    ADMIN_TOTP_KEY: z
+      .string()
+      .regex(/^[a-fA-F0-9]{64}$/)
+      .optional(),
     VK_OAUTH_COOKIE_SECRET: z.string().trim().min(32).optional(),
     VK_OAUTH_CLIENT_ID: z.string().trim().min(1).optional(),
     YANDEX_OAUTH_CLIENT_ID: z.string().trim().min(1).optional(),
