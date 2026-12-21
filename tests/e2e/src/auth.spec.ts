@@ -1,4 +1,5 @@
 import { expect, type Page, test } from "@playwright/test";
+import { emptyStudents } from "./support/session.ts";
 
 const terms = { kind: "terms", version: "2", url: "/legal/terms" };
 const processing = { kind: "pd_processing", version: "1", url: "/legal/pd-processing" };
@@ -58,6 +59,7 @@ async function continueToApp(page: Page) {
 
 test("[SH-021 AC-1] вход возвращает к ученикам с параметрами и фрагментом", async ({ page }) => {
   await profile(page, false, true);
+  await emptyStudents(page, workspace.id);
   await page.goto("/students?group=2#list");
   await expect(page).toHaveURL(/\/login(\?|$)/);
   await expect(page.getByRole("navigation")).toHaveCount(0);
@@ -66,6 +68,7 @@ test("[SH-021 AC-1] вход возвращает к ученикам с пар�
   await continueToApp(page);
   await expect(page).toHaveURL(/\/students\?group=2#list$/);
   await expect(page.getByRole("heading", { name: "Ученики" })).toBeVisible();
+  await expect(page.getByText("Добавить ученика", { exact: true })).toBeVisible();
 });
 test("[SH-021 AC-2] ошибки провайдера и отсутствие сети", async ({ page, context }) => {
   for (const [error, message] of Object.entries({

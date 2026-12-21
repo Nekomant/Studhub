@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { moreScreens, tabScreens } from "./support/screens.ts";
-import { signedIn } from "./support/session.ts";
+import { emptyStudents, signedIn } from "./support/session.ts";
 
 // ТД §9: нет внешних CDN, шрифты раздаём сами. Тест собирает все запросы страницы на всех экранах.
 test("[SH-008 AC-3] приложение не обращается к внешним доменам", async ({ page, baseURL }) => {
@@ -11,6 +11,7 @@ test("[SH-008 AC-3] приложение не обращается к внешн
   for (const screen of [...tabScreens, ...moreScreens]) {
     await page.goto(screen.path);
     await expect(page.getByRole("heading", { level: 1, name: screen.name })).toBeVisible();
+    if (screen.path === "/students") await expect(page.getByText("Добавить ученика", { exact: true })).toBeVisible();
   }
   // Шрифты грузятся, когда браузер выводит текст: ждём их, чтобы проверка не была пустой.
   await page.evaluate(() => document.fonts.ready);
@@ -29,4 +30,5 @@ test("[SH-008 AC-3] приложение не обращается к внешн
 
 test.beforeEach(async ({ page }) => {
   await signedIn(page);
+  await emptyStudents(page);
 });
