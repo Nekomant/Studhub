@@ -13,6 +13,7 @@ export type StartOptions = {
 };
 
 export type TestApp = {
+  logs: () => string;
   baseUrl: string;
   // Адрес БД этого приложения: для проверок состояния прямым запросом.
   databaseUrl: string;
@@ -57,6 +58,7 @@ export async function startTestApp(options: StartOptions = {}): Promise<TestApp>
   const request = (path: string, init?: RequestInit) => fetch(`${baseUrl}${path}`, init);
   return {
     baseUrl,
+    logs: appProcess.logs,
     databaseUrl,
     client: createApiClient(baseUrl),
     request,

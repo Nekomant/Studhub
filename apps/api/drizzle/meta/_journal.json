@@ -50,6 +50,13 @@
       "when": 1797829014155,
       "tag": "0006_admin_login",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1797874163168,
+      "tag": "0007_students",
+      "breakpoints": true
     }
   ]
 }

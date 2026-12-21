@@ -5,6 +5,7 @@ import { HTTPException } from "hono/http-exception";
 import { type AccountsRepository, accountRoutes, oauthRoutes } from "./modules/accounts/index.ts";
 import { adminRoutes, type ReadAdminSession, type StaffRepository } from "./modules/admin/index.ts";
 import { healthRoutes } from "./modules/health/index.ts";
+import { type StudentsRepository, studentRoutes } from "./modules/students/index.ts";
 import { type WorkspacesRepository, workspaceRoutes } from "./modules/workspaces/index.ts";
 import { type Clock, type ControllableClock, createSystemClock } from "./platform/clock/index.ts";
 import { ProblemError, problemResponse } from "./platform/errors/problem.ts";
@@ -27,6 +28,7 @@ export type AppDeps = {
   staff?: StaffRepository | undefined;
   readAdminSession?: ReadAdminSession | undefined;
   workspaces?: WorkspacesRepository | undefined;
+  students?: StudentsRepository | undefined;
   accounts?: AccountsRepository | undefined;
   publicHttps?: boolean | undefined;
   // Проверка БД для /healthz. Возвращает промис, который падает, если БД недоступна.
@@ -125,6 +127,7 @@ export function createApp(deps: AppDeps): OpenAPIHono {
     requireWorkspace,
   );
   api.route("/", workspaceRoutes(deps.workspaces, clock));
+  api.route("/", studentRoutes(deps.students, clock));
   api.route(
     "/",
     accountRoutes({ avatarRequest: deps.avatarRequest, accounts: deps.accounts, clock, publicHttps: deps.publicHttps }),
