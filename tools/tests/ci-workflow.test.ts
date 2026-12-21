@@ -25,7 +25,7 @@ describe("Продуктовый CI", () => {
       "pnpm check",
       "pnpm db:check",
       "pnpm --filter @studhub/admin build",
-      "pnpm test --project '!@studhub/tests-api' --project '!legacy-process'",
+      "pnpm test --project '!@studhub/tests-api'",
     ]) {
       expect(
         steps.some((step) => step.run === command),

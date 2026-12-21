@@ -85,7 +85,7 @@ jobs:
       # API-тесты уже прошли предыдущим шагом, поэтому их проект здесь пропускаем.
       - name: Vitest на Postgres 18
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        run: pnpm test --project '!@studhub/tests-api' --project '!legacy-process'
+        run: pnpm test --project '!@studhub/tests-api'
 
       # Собирает SPA, поднимает API и vite preview на свободных портах и гоняет Playwright (tests/e2e).
       - name: E2E в Playwright

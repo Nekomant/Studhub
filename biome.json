@@ -12,7 +12,6 @@
       "!**/*.md",
       "!tools/boundary-fixtures",
       "!.claude",
-      "!backlog",
       "!apps/api/openapi.json",
       "!packages/client-core/src/api/schema.ts"
     ]
