@@ -246,3 +246,26 @@ test("[SH-022 AC-4] выход из одной и из обеих сессий O
     await other.close();
   }
 });
+
+// Оба сквозных сценария используют один тестовый аккаунт. Первый вход остаётся за UC-01.
+test.describe.configure({ mode: "default" });
+test("[SH-025 AC-3] UC-11 через тестовый OAuth и API", async ({ page }) => {
+  await page.goto("/");
+  await login(page).click();
+  await expect(page).toHaveURL(/\/(today|consent)$/);
+  if (page.url().endsWith("/consent")) {
+    await accept(page);
+    await continueToApp(page);
+  }
+  await page.getByRole("link", { name: "Ученики" }).click();
+  await page.getByText("Добавить ученика", { exact: true }).click();
+  await page.getByLabel("Имя").fill("Лида");
+  await page.getByLabel("Цена").fill("0");
+  await page.getByRole("button", { name: "Сохранить" }).click();
+  await expect(page).toHaveURL(/\/students\/[^/]+\/overview$/);
+  await page.reload();
+  await expect(page.getByRole("heading", { name: "Лида" })).toBeVisible();
+  await expect(page.getByText("Целей нет")).toBeVisible();
+  await page.getByRole("navigation").getByText("Ученики").click();
+  await expect(page.getByRole("link", { name: "Лида" })).toHaveCount(1);
+});
